@@ -103,18 +103,28 @@ export async function integrationSectionHTML(providerId) {
       <div class="intg-col"><span class="intg-col-title">Configuration</span>${capRow('API key', cap.supportsApiKey)}${capRow('Base URL', cap.supportsBaseUrl)}${capRow('Model selection', cap.supportsModelSelection)}${capRow('Custom headers', cap.supportsCustomHeaders)}${capRow('Env variables', cap.supportsEnvironmentVariables)}</div>
       <div class="intg-col"><span class="intg-col-title">Execution</span>${capRow('Chat', exec.supportsChat)}${capRow('Streaming', exec.supportsStreaming)}${capRow('Model listing', exec.supportsModelListing)}${capRow('Connection test', exec.supportsConnectionTest)}</div>
     </div>
+    ${rec ? `<div class="intg-actions">${actionButtons(rec)}</div>` : ''}
     ${rec?.warnings && rec.warnings.length ? `<div class="intg-alerts">${rec.warnings.map((w) => `<div>• ${esc(w)}</div>`).join('')}</div>` : ''}`;
 }
 
 function actionButtons(rec) {
   const id = esc(rec.providerId);
+  const rawId = String(rec.providerId || '');
   const status = rec.integrationStatus || 'unknown';
+  // Custom (cst:) and adopted (dyn:) cards are user-configurable even when the
+  // resolver only sees metadata: the full dialog is where a format/base URL is
+  // supplied. Never hide that path behind an Assess button for those providers.
+  const configurable = rawId.startsWith('cst:') || rawId.startsWith('dyn:');
+  const executable = status === 'integrated' || status === 'supported' || status === 'partial';
+  const needsAssessment = status === 'metadata-only' || status === 'unknown' || status === 'blocked';
   const btns = [];
-  if (status === 'metadata-only' || status === 'unknown' || status === 'blocked') {
+  if (needsAssessment && !configurable) {
     btns.push(`<button class="btn btn-sm btn-go" data-intg-action="assess" data-id="${id}">Assess Integration</button>`);
   }
-  if (status === 'integrated' || status === 'supported' || status === 'partial') {
-    btns.push(`<button class="btn btn-sm" data-intg-action="configure" data-id="${id}">Configure</button>`);
+  if (configurable || executable) {
+    btns.push(`<button class="btn btn-sm btn-go" data-intg-action="configure" data-id="${id}">Configure</button>`);
+  }
+  if (executable) {
     btns.push(`<button class="btn btn-sm" data-intg-action="test" data-id="${id}">Test Connection</button>`);
     if (rec.execution && rec.execution.supportsModelListing) btns.push(`<button class="btn btn-sm" data-intg-action="models" data-id="${id}">View Models</button>`);
   }

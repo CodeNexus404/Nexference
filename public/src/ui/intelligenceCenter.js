@@ -308,8 +308,9 @@ function intelAction(token, payload = {}) {
     case 'open_provider': {
       const pid = payload.providerId;
       if (!pid) { router.navigate('cloud-providers'); return; }
-      // Custom providers have their own config dialog.
-      if (pid.startsWith('cst:') && window.openCustomProvider) { window.openCustomProvider(pid); return; }
+      // Custom (cst:) and adopted (dyn:) providers share the same full config
+      // dialog — base URL, API key, model picker, test, apply/copy, edit, delete.
+      if ((pid.startsWith('cst:') || pid.startsWith('dyn:')) && window.openCustomProvider) { window.openCustomProvider(pid); return; }
       if (pid.startsWith('dyn:') && window.openDynamicProvider) { window.openDynamicProvider(pid); return; }
       if (window.openProviderConfig) { window.openProviderConfig(pid); return; }
       router.navigate('cloud-providers');

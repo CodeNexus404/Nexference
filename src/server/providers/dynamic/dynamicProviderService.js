@@ -61,13 +61,39 @@ function detectIntegration(eco) {
   };
 }
 
-function buildCapabilities(eco) {
+// A metadata refresh re-reads discovery truth, but it must NOT erase the format
+// or endpoint the user explicitly configured on an adopted provider. Discovery
+// can only ADD evidence; user configuration stays sticky unless it is contradicted
+// by a newer verified signal. 'tested' is preserved only with a known adapter.
+function mergeIntegration(eco, previous = {}) {
+  const detected = detectIntegration(eco);
+  const format = previous.adapterType || previous.format || detected.adapterType || null;
+  const baseUrl = previous.baseUrl || null;
+  const tested = !!(format && (previous.status === 'tested' || previous.level === INTEGRATION.TESTED));
+  let level = detected.level;
+  if (tested) level = INTEGRATION.TESTED;
+  else if (format) level = INTEGRATION.ADAPTER_READY;
+  else if (baseUrl && [INTEGRATION.UNKNOWN, INTEGRATION.METADATA_ONLY].includes(level)) {
+    level = INTEGRATION.CONFIGURABLE;
+  }
+  return {
+    ...detected,
+    level,
+    adapterType: format,
+    format,
+    baseUrl,
+    status: tested ? 'tested' : 'untested',
+  };
+}
+
+function buildCapabilities(eco, integration = {}) {
   const c = eco.compatibility || {};
+  const format = integration.adapterType || integration.format;
   const gatewayLike = ['api-gateway', 'proxy-service', 'local-runtime', 'model-aggregator'].includes(eco.category);
   return {
-    openaiCompatible: !!c.openaiCompatible || c.format === 'openai-compatible',
-    anthropicCompatible: !!c.anthropicCompatible || c.format === 'anthropic-compatible',
-    customBaseUrl: gatewayLike || !!c.openaiCompatible || !!c.anthropicCompatible,
+    openaiCompatible: !!c.openaiCompatible || format === 'openai' || c.format === 'openai-compatible',
+    anthropicCompatible: !!c.anthropicCompatible || format === 'anthropic' || c.format === 'anthropic-compatible',
+    customBaseUrl: gatewayLike || !!c.openaiCompatible || !!c.anthropicCompatible || !!integration.baseUrl,
     modelDiscovery: Array.isArray(eco.models) && eco.models.length > 0,
   };
 }
@@ -127,7 +153,7 @@ function buildRecord(eco) {
       url: eco.sources?.[0]?.sourceUrl || null,
       confidence: eco.confidence || 'OBSERVED',
     },
-    capabilities: buildCapabilities(eco),
+    capabilities: buildCapabilities(eco, integration),
     access: buildAccess(eco),
     integration,
     modelSupport: buildModelSupport(eco),
@@ -143,6 +169,8 @@ function buildRecord(eco) {
 function buildCompatibilityNote(eco, integration) {
   if (integration.adapterType === 'openai') return 'OpenAI-compatible API (generic OpenAI adapter applies).';
   if (integration.adapterType === 'anthropic') return 'Anthropic-compatible API (generic Anthropic adapter applies).';
+  if (integration.adapterType === 'gemini') return 'Gemini-compatible API (generic Gemini adapter applies).';
+  if (integration.baseUrl && !integration.adapterType) return 'Base URL configured. Select an API format before testing or using this provider.';
   if (eco.compatibility && Object.keys(eco.compatibility).length) return 'Declared compatibility present; verify before configuring.';
   return 'No proven compatibility format. Metadata-only until verified.';
 }
@@ -265,7 +293,7 @@ export function updateDynamicProvider(id, patch = {}) {
     rec.integration.baseUrl = baseUrl;
     rec.capabilities = rec.capabilities || {};
     rec.capabilities.customBaseUrl = true;
-    if (!rec.integration.adapterType && rec.integration.level === INTEGRATION.UNKNOWN) {
+    if (!rec.integration.adapterType && [INTEGRATION.UNKNOWN, INTEGRATION.METADATA_ONLY].includes(rec.integration.level)) {
       rec.integration.level = INTEGRATION.CONFIGURABLE;
     }
   }
@@ -332,11 +360,12 @@ export function refreshDynamicMetadata(id) {
   if (!rec) return null;
   const eco = loadDiscovered()[rec.ecosystemId];
   if (!eco) return rec;
-  rec.integration = detectIntegration(eco);
-  rec.capabilities = buildCapabilities(eco);
+  const integration = mergeIntegration(eco, rec.integration || {});
+  rec.integration = integration;
+  rec.capabilities = buildCapabilities(eco, integration);
   rec.access = buildAccess(eco);
   if (rec.modelSupport?.status !== 'verified') rec.modelSupport = buildModelSupport(eco);
-  rec.compatibilityNote = buildCompatibilityNote(eco, rec.integration);
+  rec.compatibilityNote = buildCompatibilityNote(eco, integration);
   rec.website = rec.website || eco.website || null;
   rec.documentationUrl = eco.documentationUrl || null;
   rec.updatedAt = new Date().toISOString();

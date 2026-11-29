@@ -93,8 +93,21 @@ document.addEventListener('DOMContentLoaded', async () => {
   // v1.9.0: initialise the integration action dispatcher and keep the client
   // compatibility matrix honest by feeding it the integration adapters.
   const refreshIntegrationState = async (id) => {
-    const h = document.getElementById('intgHost-' + id);
-    if (h) { const { integrationSectionHTML } = await import('./ui/providerIntegrations.js'); integrationSectionHTML(id).then((html) => { h.innerHTML = html; }); }
+    // Provider ids contain ":" so they are unsafe in CSS id selectors. Match the
+    // data attribute instead, and refresh every open integration panel for this
+    // provider (custom/adopted detail modals share the same renderer).
+    const hosts = Array.from(document.querySelectorAll('[data-intg-host]'))
+      .filter((h) => !id || h.dataset.intgProvider === id);
+    if (hosts.length) {
+      try {
+        const { integrationSectionHTML } = await import('./ui/providerIntegrations.js');
+        for (const h of hosts) {
+          const providerId = id || h.dataset.intgProvider;
+          if (!providerId) continue;
+          try { h.innerHTML = await integrationSectionHTML(providerId); } catch { /* keep last render */ }
+        }
+      } catch { /* non-fatal */ }
+    }
     try {
       const intgs = await getIntegrations();
       const idx = {};

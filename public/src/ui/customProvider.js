@@ -827,7 +827,7 @@ export async function openCustomProviderDetail(id) {
 
         <details class="intg-details">
         <summary>Provider Integration</summary>
-        <div data-intg-host class="intg-section">Loading integration…</div>
+        <div data-intg-host data-intg-provider="${esc(id)}" class="intg-section">Loading integration…</div>
       </details>
     </div>
     <div class="cpw-actions" style="margin-top:12px;display:flex;gap:8px;border-top:1px solid var(--border);padding-top:12px">

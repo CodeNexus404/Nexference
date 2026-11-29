@@ -16,7 +16,6 @@ import { esc, norm, maskKey, highlightJSON, logoHtml, clientLogoHtml, attributeE
 import { createGatewayCard } from '../components/gatewayCard.js';
 import { adoptedToCustomShape } from '../providers/adoptedProvider.js';
 import { customProviderCard, initCustomProviderActions, openAddCustomProviderWizard, refreshDynamicIndex } from './customProvider.js';
-import { openDynamicProvider } from './dynamicProvider.js';
 import { integrationCoverageHTML } from './providerIntegrations.js';
 import { getExecutionCoverage } from '../providers/integrationService.js';
 import { openProviderConfig } from '../components/providerConfig.js';
@@ -3317,10 +3316,15 @@ export function renderCloudProviders({ registryFilter: initialRegFilter } = {}) 
       if (!card) return;
       const id = card.dataset.id;
       if (!id) return;
-      // Adopted (`dyn:`) cards are rendered with the custom-card silhouette, but
-      // they use the dedicated dynamic-provider dialog. Classify by ID first so
-      // `data-origin="custom"` cannot route them to the custom-provider modal.
-      if (id.startsWith('dyn:')) { openDynamicProvider(id); return; }
+      // Adopted (`dyn:`) cards use the SAME full configuration dialog as custom
+      // cards (base URL, API key, model picker, test, apply/copy, edit, delete).
+      // Classify by ID first so `data-origin="custom"` cannot misroute them. The
+      // read-only metadata dialog is only a fallback if the shell is not ready.
+      if (id.startsWith('dyn:')) {
+        if (window.openCustomProvider) window.openCustomProvider(id);
+        else if (window.openDynamicProvider) window.openDynamicProvider(id);
+        return;
+      }
       if (card.classList.contains('custom-gateway-card') || id === 'custom') {
         openProviderConfig(id);
         return;
@@ -3340,7 +3344,11 @@ export function renderCloudProviders({ registryFilter: initialRegFilter } = {}) 
       e.preventDefault();
       const id = card.dataset.id;
       if (!id) return;
-      if (id.startsWith('dyn:')) { openDynamicProvider(id); return; }
+      if (id.startsWith('dyn:')) {
+        if (window.openCustomProvider) window.openCustomProvider(id);
+        else if (window.openDynamicProvider) window.openDynamicProvider(id);
+        return;
+      }
       if (card.classList.contains('custom-gateway-card') || id === 'custom') {
         openProviderConfig(id);
         return;

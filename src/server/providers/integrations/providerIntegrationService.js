@@ -48,6 +48,13 @@ function buildEvidenceFromEco(eco) {
   return ev;
 }
 
+function claimForFormat(format) {
+  if (format === 'openai') return EVIDENCE_CLAIM.OPENAI_COMPATIBLE_API;
+  if (format === 'anthropic') return EVIDENCE_CLAIM.ANTHROPIC_COMPATIBLE_API;
+  if (format === 'gemini') return EVIDENCE_CLAIM.GEMINI_COMPATIBLE_API;
+  return null;
+}
+
 function gatherContext(providerId) {
   const curated = getProvider(providerId);
   if (curated) {
@@ -70,6 +77,23 @@ function gatherContext(providerId) {
     const cap = dyn.capabilities || {};
     const fmt = integ.adapterType || null;
     const eco = (dyn.ecosystemId && loadDiscovered()[dyn.ecosystemId]) || {};
+    const evidence = buildEvidenceFromEco(eco);
+    // A format set on the adopted card is explicit user-declared evidence, not a
+    // guess from the provider name. Record that provenance unless discovery itself
+    // already supplied the same format (then eco evidence is the honest source).
+    const ecoCompat = eco.compatibility || {};
+    const ecoFormat = ecoCompat.openaiCompatible ? 'openai'
+      : ecoCompat.anthropicCompatible ? 'anthropic'
+        : ecoCompat.geminiCompatible ? 'gemini' : null;
+    if (fmt && fmt !== ecoFormat) {
+      const userEvidence = normalizeEvidence({
+        sourceType: 'user-declared',
+        sourceUrl: integ.baseUrl || null,
+        claim: claimForFormat(fmt),
+        confidence: CONFIDENCE.MEDIUM,
+      });
+      if (userEvidence) evidence.push(userEvidence);
+    }
     return {
       providerId, origin: 'ecosystem', name: dyn.name, curated: false,
       format: fmt,
@@ -82,7 +106,8 @@ function gatherContext(providerId) {
       integrationAdapterType: fmt
         ? (Object.values(ADAPTER_TYPE).includes(fmt) ? fmt : formatToAdapter(fmt))
         : null,
-      evidence: buildEvidenceFromEco(eco),
+      baseUrl: integ.baseUrl || null,
+      evidence,
     };
   }
   // Custom (user-created) providers — the user explicitly declared the API format
@@ -122,7 +147,9 @@ function gatherContext(providerId) {
 function deriveWarnings(context, resolution) {
   const w = [];
   if (resolution.status === INTEGRATION_STATUS.METADATA_ONLY) {
-    w.push('No verified adapter is available; Nexference cannot configure or execute against this provider yet.');
+    w.push((context.origin === 'ecosystem' || context.origin === 'custom')
+      ? 'No verified adapter is available yet. Open Configure, declare a compatible API format and add a base URL before testing or using this provider.'
+      : 'No verified adapter is available; Nexference cannot configure or execute against this provider yet.');
   }
   if (resolution.status === INTEGRATION_STATUS.UNSUPPORTED) {
     w.push('Provider protocol is known but not supported by an adapter in v1.9.0.');
@@ -164,8 +191,8 @@ function buildRecord(context, resolution) {
       supportsModelListing: caps.modelListing,
       supportsConnectionTest: caps.connectionTest,
     },
-    // Custom providers carry their stored base URL so transient test/model
-    // calls work without the caller re-supplying it.
+    // Custom (cst:) and adopted (dyn:) providers carry their stored base URL so
+    // transient test/model calls work without the caller re-supplying it.
     baseUrl: context.baseUrl || null,
     evidence: context.evidence || [],
     warnings: deriveWarnings(context, resolution),
@@ -179,6 +206,33 @@ function buildRecord(context, resolution) {
 function computeIntegration(providerId, context) {
   const resolution = resolveAdapter(context);
   return buildRecord(context, resolution);
+}
+
+// Stored records keep their assessment provenance, but user-configurable
+// providers (cst:/dyn:) must reflect the CURRENT record on read. Without this,
+// an adopted card kept showing an old "cannot configure" warning after the user
+// added a format/base URL, until someone manually clicked Refresh. Curated
+// records are only refreshed for warning text so manual assessments stay intact.
+function withFreshContext(providerId, stored, context) {
+  if (!context) return stored;
+  if (context.origin === 'curated') {
+    return { ...stored, warnings: deriveWarnings(context, { status: stored.integrationStatus }) };
+  }
+  const fresh = computeIntegration(providerId, context);
+  // Keep any extra evidence captured by a manual assessment, then add the
+  // current user-declared signals. Deduplicate by normalized record.
+  const evidence = new Map();
+  for (const e of [...(stored.evidence || []), ...(fresh.evidence || [])]) {
+    if (!e) continue;
+    const key = [e.sourceType, e.sourceUrl, e.claim, e.confidence].join('|');
+    if (!evidence.has(key)) evidence.set(key, e);
+  }
+  return {
+    ...fresh,
+    evidence: [...evidence.values()],
+    lastAssessedAt: stored.lastAssessedAt || fresh.lastAssessedAt,
+    assessedBy: stored.assessedBy || fresh.assessedBy,
+  };
 }
 
 function recordIntegrationChange(prev, rec) {
@@ -239,8 +293,8 @@ export function assessProviderIntegration(providerId, { evidence: extraEvidence 
 // Stored record, or a computed (not persisted) honest assessment for read paths.
 export function getProviderIntegration(providerId) {
   const stored = getIntegration(providerId);
-  if (stored) return stored;
   const context = gatherContext(providerId);
+  if (stored) return withFreshContext(providerId, stored, context);
   if (!context) return null;
   return computeIntegration(providerId, context);
 }
@@ -251,30 +305,24 @@ export function listProviderIntegrations() {
   const seen = new Set();
   // Curated providers (authoritative) — computed on read, not persisted unless assessed.
   for (const p of PROVIDERS) {
-    if (stored[p.id]) { out[p.id] = stored[p.id]; }
-    else {
-      const ctx = gatherContext(p.id);
-      if (ctx) out[p.id] = computeIntegration(p.id, ctx);
-    }
+    const ctx = gatherContext(p.id);
+    out[p.id] = stored[p.id] ? withFreshContext(p.id, stored[p.id], ctx) : (ctx ? computeIntegration(p.id, ctx) : null);
+    if (!out[p.id]) delete out[p.id];
     seen.add(p.id);
   }
   // Dynamic providers.
   for (const d of loadDynamicProviders().providers) {
-    if (stored[d.id]) out[d.id] = { ...stored[d.id], providerActive: d.status === 'active' };
-    else {
-      const ctx = gatherContext(d.id);
-      if (ctx) out[d.id] = { ...computeIntegration(d.id, ctx), providerActive: d.status === 'active' };
-    }
+    const ctx = gatherContext(d.id);
+    const rec = stored[d.id] ? withFreshContext(d.id, stored[d.id], ctx) : (ctx ? computeIntegration(d.id, ctx) : null);
+    if (rec) out[d.id] = { ...rec, providerActive: d.status === 'active' };
     seen.add(d.id);
   }
   // Custom (user-created) providers.
   for (const c of listCustomProviders()) {
     if (seen.has(c.id)) continue;
-    if (stored[c.id]) out[c.id] = { ...stored[c.id], providerActive: c.lifecycle === 'active' };
-    else {
-      const ctx = gatherContext(c.id);
-      if (ctx) out[c.id] = { ...computeIntegration(c.id, ctx), providerActive: c.lifecycle === 'active' };
-    }
+    const ctx = gatherContext(c.id);
+    const rec = stored[c.id] ? withFreshContext(c.id, stored[c.id], ctx) : (ctx ? computeIntegration(c.id, ctx) : null);
+    if (rec) out[c.id] = { ...rec, providerActive: c.lifecycle === 'active' };
   }
   return out;
 }
