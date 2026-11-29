@@ -28,6 +28,7 @@ import { registerEcosystemRoutes } from './routes/ecosystem.js';
 import { registerDynamicProviderRoutes } from './routes/dynamicProviders.js';
 import { registerProviderIntegrationRoutes } from './routes/providerIntegrations.js';
 import { registerCustomProviderRoutes } from './routes/customProviders.js';
+import { registerProviderImportRoutes } from './routes/providerImport.js';
 import { proxyRouter } from './proxy/proxyRouter.js';
 import { startWatcher } from './config/configWatcher.js';
 import { SETTINGS_PATH } from './config/settingsStore.js';
@@ -124,6 +125,7 @@ export function createApp() {
   registerDynamicProviderRoutes(app);
   registerProviderIntegrationRoutes(app);
   registerCustomProviderRoutes(app);
+  registerProviderImportRoutes(app);
 
   // Claude Code local proxy: POST /v1/messages + management API. Loopback-only,
   // token-authenticated, backed by the in-memory proxy store.

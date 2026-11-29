@@ -28,13 +28,35 @@ function loadState() {
   }
 }
 
-function saveState() {
+function persistState(next) {
   try {
     mkdirSync(STORE_DIR, { recursive: true });
     const tmp = `${STORE_FILE}.tmp-${process.pid}-${Date.now()}`;
-    writeFileSync(tmp, JSON.stringify(state, null, 2));
+    writeFileSync(tmp, JSON.stringify(next, null, 2));
     atomicRenameSync(tmp, STORE_FILE);
-  } catch { /* best effort */ }
+    state = next;
+    return true;
+  } catch { return false; }
+}
+
+function saveState() {
+  persistState(state);
+}
+
+// Full-state helpers for reviewed batch writes (used by provider import).
+// They preserve the existing schema/file format and atomic writer; they do not
+// add a second model store or change permissions.
+export function loadCustomProviderState() {
+  state = loadState();
+  return JSON.parse(JSON.stringify(state));
+}
+
+export function writeCustomProviderState(next) {
+  if (!next || typeof next !== 'object' || !Array.isArray(next.providers)) return false;
+  const providers = next.providers
+    .filter((rec) => rec && typeof rec === 'object' && typeof rec.id === 'string' && rec.id)
+    .slice(0, MAX_CUSTOM_PROVIDERS);
+  return persistState({ _v: STORE_VERSION, providers });
 }
 
 export function loadCustomProviders() {
