@@ -860,6 +860,14 @@ body[data-page="ecosystem"] #page-ecosystem{display:block}
 .settings-workspace-export .profile-toolbar{margin-bottom:8px}
 .we-excluded-title{margin:12px 0 0;color:var(--text-2);font-size:12.5px}
 .we-credentials{line-height:1.6}
+/* Workspace recovery (Phase 6) */
+.workspace-recovery{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+.wr-item{padding:10px 12px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:12.5px}
+.wr-head{display:flex;flex-wrap:wrap;gap:6px;align-items:baseline}
+.wr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:5px 12px;margin-top:7px;color:var(--text-2)}
+.wr-grid b{color:var(--text);font-weight:600}
+.wr-warn{margin-top:8px;color:var(--warning,var(--text-2))}
+.wr-empty{margin-top:10px;color:var(--text-2)}
 /* Configuration Workspace tabs */
 .cfg-tabs{display:flex;gap:6px;margin:4px 0 16px;flex-wrap:wrap}
 .cfg-tab{background:var(--surface-2);border:1px solid var(--border);color:var(--text-2);padding:8px 14px;border-radius:999px;font-size:13px;cursor:pointer;transition:var(--fast)}

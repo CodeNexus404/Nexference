@@ -284,9 +284,11 @@
               <div class="profile-toolbar">
                 <button class="btn btn2" id="importWorkspaceBtn" onclick="importWorkspaceFile()">Import Workspace</button>
                 <button class="btn btn-go" id="exportWorkspaceBtn" onclick="exportWorkspace()">Export Workspace</button>
+                <button class="btn btn2" id="reviewWorkspaceRecoveryBtn" onclick="reviewWorkspaceRecovery()">Review Recovery</button>
                 <input type="file" id="workspaceImportInput" accept="application/json,.json" hidden onchange="importWorkspaceFile(event)">
               </div>
               <p class="muted pi-note">Credentials are never included — configure them again on the destination machine. Exporting does not change this workspace.</p>
+              <div class="workspace-recovery" id="workspaceRecoveryList"></div>
             </div>
 
             <div class="panel settings-support">

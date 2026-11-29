@@ -7,10 +7,23 @@
 // per-category outcomes and explicitly marks the operation non-atomic.
 
 import { normalizeGatewayFormat, buildGatewayRestorePlan, executeGatewayRestore } from './gatewayRestore.js';
-import { buildProfileRestorePlan, executeProfileRestore } from './profileRestore.js';
+import { PROFILES_INDEX_KEY, buildProfileRestorePlan, executeProfileRestore } from './profileRestore.js';
 
 const SAFE_PROVIDER_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/;
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+// Phase 6 journal hooks are optional and injected. Existing Phase 1–5 callers
+// remain unchanged; a journal is only created by the UI or by recovery tests.
+function recoveryCodes(result) {
+  return (Array.isArray(result?.errors) ? result.errors : [])
+    .map((entry) => (typeof entry === 'string' ? entry : entry?.code))
+    .filter((code) => typeof code === 'string' && code)
+    .slice(0, 10);
+}
+
+function noteRecoveryFailure(collection, result, prefix) {
+  for (const code of recoveryCodes(result)) collection.push(`${prefix}: ${code}`);
+}
 
 function toSet(value) {
   const out = new Set();
@@ -196,9 +209,34 @@ export function executeWorkspaceRestore({ parsed, plan, providerResult, options 
     existingCustomFormat: existing.gatewayCustomFormat,
     mode,
   });
+
+  const gatewayStage = typeof options.recovery?.stage === 'function'
+    ? options.recovery.stage('gateway-restoring')
+    : null;
+  if (gatewayStage && gatewayStage.ok === false) {
+    summary.errors.push('RECOVERY_JOURNAL_STAGE_FAILED');
+    noteRecoveryFailure(summary.errors, gatewayStage, 'Recovery');
+    return summary;
+  }
+  if (typeof options.recovery?.snapshotGateway === 'function') {
+    const captured = options.recovery.snapshotGateway({
+      keys: gatewayPlan.writes.map((write) => write.key),
+    });
+    if (captured && captured.ok === false) {
+      options.recovery?.fail?.(['RECOVERY_SNAPSHOT_FAILED']);
+      summary.errors.push('RECOVERY_SNAPSHOT_FAILED');
+      noteRecoveryFailure(summary.errors, captured, 'Recovery');
+      return summary;
+    }
+  }
+
   const gatewayExecuted = gatewayPlan.writes.length
     ? executeGatewayRestore(gatewayPlan, { storage: options.rawStorage })
     : { ok: true, verified: true, restoredFromSnapshot: false, writes: [], errors: [] };
+  if (typeof options.recovery?.gatewayOutcome === 'function') {
+    const recorded = options.recovery.gatewayOutcome({ plan: gatewayPlan, executed: gatewayExecuted });
+    if (recorded && recorded.ok === false) noteRecoveryFailure(summary.warnings, recorded, 'Recovery journal');
+  }
   summary.gateway = {
     plan: gatewayPlan,
     executed: gatewayExecuted,
@@ -222,10 +260,35 @@ export function executeWorkspaceRestore({ parsed, plan, providerResult, options 
     mode,
     makeId: options.makeProfileId,
   });
+
+  const profileStage = typeof options.recovery?.stage === 'function'
+    ? options.recovery.stage('profiles-restoring')
+    : null;
+  if (profileStage && profileStage.ok === false) {
+    summary.errors.push('RECOVERY_JOURNAL_STAGE_FAILED');
+    noteRecoveryFailure(summary.errors, profileStage, 'Recovery');
+    return summary;
+  }
+  if (typeof options.recovery?.snapshotProfiles === 'function') {
+    const captured = options.recovery.snapshotProfiles({
+      keys: [PROFILES_INDEX_KEY, ...profilePlan.entries.map((entry) => `nx_profile_${entry.profile.id}`)],
+    });
+    if (captured && captured.ok === false) {
+      options.recovery?.fail?.(['RECOVERY_SNAPSHOT_FAILED']);
+      summary.errors.push('RECOVERY_SNAPSHOT_FAILED');
+      noteRecoveryFailure(summary.errors, captured, 'Recovery');
+      return summary;
+    }
+  }
+
   const profileExecuted = executeProfileRestore(profilePlan, {
     storage: options.storage,
     rawStorage: options.rawStorage,
   });
+  if (typeof options.recovery?.profileOutcome === 'function') {
+    const recorded = options.recovery.profileOutcome({ plan: profilePlan, executed: profileExecuted });
+    if (recorded && recorded.ok === false) noteRecoveryFailure(summary.warnings, recorded, 'Recovery journal');
+  }
   summary.profiles = {
     plan: profilePlan,
     executed: profileExecuted,
@@ -276,6 +339,7 @@ export async function executeWorkspaceImport({
   storage,
   rawStorage,
   makeProfileId,
+  recovery,
 } = {}) {
   const steps = [];
   const warnings = [];
@@ -289,7 +353,32 @@ export async function executeWorkspaceImport({
     };
   }
 
+  if (recovery && typeof recovery.begin === 'function') {
+    const started = recovery.begin();
+    if (started && started.ok === false) {
+      return {
+        ok: false,
+        steps,
+        errors: ['RECOVERY_JOURNAL_START_FAILED', ...recoveryCodes(started)],
+        warnings,
+        categories: { providers: { status: 'not-attempted' }, gateway: { status: 'not-attempted' }, profiles: { status: 'not-attempted' } },
+      };
+    }
+  }
+
   steps.push('provider-import');
+  if (recovery && typeof recovery.stage === 'function') {
+    const marked = recovery.stage('providers-importing');
+    if (marked && marked.ok === false) {
+      return {
+        ok: false,
+        steps,
+        errors: ['RECOVERY_JOURNAL_STAGE_FAILED', ...recoveryCodes(marked)],
+        warnings,
+        categories: { providers: { status: 'not-attempted' }, gateway: { status: 'not-attempted' }, profiles: { status: 'not-attempted' } },
+      };
+    }
+  }
   let providerResult;
   try {
     providerResult = await importProviders({
@@ -306,8 +395,13 @@ export async function executeWorkspaceImport({
     providerResult = { ok: false, errors: [{ code: 'PROVIDER_IMPORT_REQUEST_FAILED', path: 'request' }] };
   }
   steps.push('provider-import-result');
+  if (recovery && typeof recovery.providerImport === 'function') {
+    const recorded = recovery.providerImport({ result: providerResult });
+    if (recorded && recorded.ok === false) noteRecoveryFailure(warnings, recorded, 'Recovery journal');
+  }
 
   if (!isPlainObject(providerResult) || providerResult.ok !== true) {
+    if (recovery && typeof recovery.fail === 'function') recovery.fail(['PROVIDER_IMPORT_FAILED']);
     return {
       ok: false,
       steps,
@@ -350,9 +444,14 @@ export async function executeWorkspaceImport({
       rawStorage,
       makeProfileId,
       knownProviderIdsAfter,
+      recovery,
     },
   });
   steps.push('verify');
+  if (recovery && typeof recovery.finish === 'function') {
+    const finished = recovery.finish({ ok: restored.ok === true, errors: restored.errors });
+    if (finished && finished.ok === false) noteRecoveryFailure(warnings, finished, 'Recovery journal');
+  }
   return {
     ...restored,
     steps,

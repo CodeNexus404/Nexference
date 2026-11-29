@@ -46,6 +46,11 @@ import {
   WORKSPACE_IMPORT_LIMIT_BYTES, parseWorkspaceBackup, buildWorkspaceImportPlan,
 } from '../core/workspaceImport.js';
 import { executeWorkspaceImport } from '../core/workspaceRestore.js';
+import { createRunJournal } from '../core/importRecovery.js';
+import {
+  BACKEND_ROLLBACK_LIMITATION, dismissRecoveryRecord, inspectRecovery,
+  retryWorkspaceRecovery, rollbackWorkspaceTransaction,
+} from '../core/workspaceRecovery.js';
 
 // Project a client's fallback plan into the shape renderTopology expects.
 // Returns null when the master switch is off or the plan has no configured
@@ -2717,6 +2722,7 @@ export function renderSettings() {
   updateCrumb('Settings');
   renderAppearance();
   renderProfiles();
+  renderWorkspaceRecovery();
   loadBackups();
 
   // Fallback is rendered FIRST so it lands ABOVE Provider Intelligence. Both panels
@@ -3266,6 +3272,146 @@ function showWorkspaceImportSummary(result, fileName) {
   });
 }
 
+// ── Workspace recovery (Phase 6) ───────────────────────────────────────────
+// Inspection is read-only. Rollback and retry always require explicit user
+// confirmation; nothing destructive happens during startup or page render.
+
+function recoveryBadge(status) {
+  const bad = ['failed', 'recovery-required', 'rolling-back', 'rollback-required'].includes(status);
+  const good = ['completed', 'rolled-back', 'restored', 'saved', 'imported'].includes(status);
+  return `<span class="pi-flag ${bad ? 'dup' : good ? 'missing' : ''}">${esc(status || 'unknown')}</span>`;
+}
+
+function recoveryTransactionCard(view) {
+  const actions = view.actions || {};
+  const changed = view.changedCategories.length ? view.changedCategories.join(', ') : 'None identified';
+  return `<div class="wr-item" data-txn="${esc(view.transactionId)}">
+    <div class="wr-head"><b>${esc(view.transactionId)}</b>${recoveryBadge(view.recoveryStatus)}</div>
+    <div class="wr-grid">
+      <span>Started <b>${esc(view.startedAt || '—')}</b></span>
+      <span>Mode <b>${esc(view.mode || '—')}</b></span>
+      <span>Stage <b>${esc(view.stage)}</b></span>
+      <span>Last stage <b>${esc(view.lastCompletedStage || '—')}</b></span>
+      <span>Providers <b>${esc(view.providerStatus)}</b></span>
+      <span>Gateway <b>${esc(view.gatewayStatus)}</b></span>
+      <span>Profiles <b>${esc(view.profileStatus)}</b></span>
+      <span>May have changed <b>${esc(changed)}</b></span>
+      <span>Backend <b>${esc(view.backend.status)}</b></span>
+    </div>
+    <div class="wr-warn">${esc(BACKEND_ROLLBACK_LIMITATION)}</div>
+    <div class="profile-acts">
+      <button class="btn btn2" onclick="openWorkspaceRecoveryDetails('${esc(view.transactionId)}')">Inspect Details</button>
+      <button class="btn btn2" onclick="retryWorkspaceRecoveryUi('${esc(view.transactionId)}')"${actions.retry ? '' : ' disabled'}>Retry Recovery</button>
+      <button class="btn btn-danger" onclick="rollbackWorkspaceRecoveryUi('${esc(view.transactionId)}')"${actions.rollback ? '' : ' disabled'}>Roll Back</button>
+      <button class="btn btn2" onclick="dismissWorkspaceRecoveryUi('${esc(view.transactionId)}')"${actions.dismiss ? '' : ' disabled'}>Dismiss Completed Record</button>
+    </div>
+  </div>`;
+}
+
+export function renderWorkspaceRecovery() {
+  const host = document.getElementById('workspaceRecoveryList');
+  if (!host) return;
+  const report = inspectRecovery({ storage: localStorage });
+  if (!report.ok) {
+    host.innerHTML = `<div class="wr-item"><b>Recovery journal unavailable</b><div class="wr-warn">Incomplete records were preserved. No destructive recovery is available until the journal is valid.</div><ul class="pi-errors">${report.errors.map((code) => `<li>${esc(code)}</li>`).join('')}</ul></div>`;
+    return;
+  }
+  if (!report.transactions.length && !report.invalidCount) {
+    host.innerHTML = '<div class="wr-empty">No interrupted workspace imports require recovery.</div>';
+    return;
+  }
+  const invalid = report.invalidCount
+    ? `<div class="wr-item wr-warn">${report.invalidCount} invalid recovery record${report.invalidCount === 1 ? '' : 's'} preserved. No destructive action was offered for those records.</div>`
+    : '';
+  host.innerHTML = invalid + report.transactions.map(recoveryTransactionCard).join('');
+}
+
+export function reviewWorkspaceRecovery() {
+  renderWorkspaceRecovery();
+  const report = inspectRecovery({ storage: localStorage });
+  if (!report.ok) { notify.toast('Recovery journal needs inspection — see Workspace Backup', 'warning'); return; }
+  if (!report.transactions.length) { notify.toast('No workspace import recovery records', 'info'); return; }
+  notify.toast(`${report.transactions.length} workspace import recovery record${report.transactions.length === 1 ? '' : 's'} available`, 'info');
+}
+
+export function openWorkspaceRecoveryDetails(transactionId) {
+  const report = inspectRecovery({ storage: localStorage });
+  const view = report.transactions.find((item) => item.transactionId === transactionId);
+  if (!view) { notify.toast('Recovery record not found', 'error'); return; }
+  const rows = [
+    ['Transaction', view.transactionId], ['Started', view.startedAt], ['Updated', view.updatedAt],
+    ['Mode', view.mode], ['Stage', view.stage], ['Last completed stage', view.lastCompletedStage],
+    ['Provider import', view.providerStatus], ['Gateway', view.gatewayStatus],
+    ['Profiles', view.profileStatus], ['Recovery', view.recoveryStatus],
+    ['Provider mappings', `${view.providerMappings.customProviders} custom · ${view.providerMappings.adoptedProviders} adopted`],
+    ['Imported ID evidence', view.providerMappingEntries.length ? view.providerMappingEntries.join(' · ') : 'None recorded'],
+    ['Snapshots', `${view.gatewaySnapshotKeys} gateway keys · ${view.profileSnapshotKeys} profile keys`],
+    ['May have changed', view.changedCategories.join(', ') || 'None identified'],
+  ].map(([label, value]) => `<span>${esc(label)} <b>${esc(value || '—')}</b></span>`).join('');
+  openModal({
+    title: 'Workspace recovery details',
+    subtitle: view.transactionId,
+    size: 'wide',
+    bodyHTML: `<div class="wi-summary">
+      <div class="wr-grid">${rows}</div>
+      <p class="muted pi-note">${esc(BACKEND_ROLLBACK_LIMITATION)}</p>
+      ${view.warnings.map((warning) => `<p class="wr-warn">${esc(warning)}</p>`).join('')}
+      ${view.errors.length ? `<ul class="pi-errors">${view.errors.map((code) => `<li>${esc(code)}</li>`).join('')}</ul>` : ''}
+      <div class="modal-actions"><button class="btn btn2" data-act="close">Close</button></div>
+    </div>`,
+    onMount: (body, ctrl) => body.querySelector('[data-act="close"]').addEventListener('click', () => ctrl.close()),
+  });
+}
+
+export async function retryWorkspaceRecoveryUi(transactionId) {
+  const report = inspectRecovery({ storage: localStorage });
+  const view = report.transactions.find((item) => item.transactionId === transactionId);
+  if (!view || !view.actions.retry) { notify.toast('Recovery retry is unavailable for this record', 'warning'); return; }
+  const mayRollBack = view.actions.rollback && ['rolling-back', 'rollback-required', 'recovery-required'].includes(view.stage)
+    || view.recoveryStatus === 'recovery-required';
+  if (mayRollBack) {
+    const ok = await confirmModal({
+      title: 'Retry workspace recovery?',
+      message: 'This may restore recorded browser gateway and profile snapshots. Backend provider records require manual recovery and will not be deleted.',
+      confirmLabel: 'Retry recovery',
+      danger: true,
+    });
+    if (!ok) return;
+  }
+  const result = await retryWorkspaceRecovery({
+    transactionId, storage: localStorage, rawStorage: localStorage, profileStorage: Storage,
+  });
+  if (result.ok) notify.toast(result.message ? 'Recovery re-inspected — no destructive action needed' : 'Workspace rollback completed', result.message ? 'info' : 'success');
+  else notify.toast(`Recovery failed: ${(result.errors || []).slice(0, 2).join(', ')}`, 'error');
+  renderWorkspaceRecovery();
+}
+
+export async function rollbackWorkspaceRecoveryUi(transactionId) {
+  const report = inspectRecovery({ storage: localStorage });
+  const view = report.transactions.find((item) => item.transactionId === transactionId);
+  if (!view || !view.actions.rollback) { notify.toast('Rollback is unavailable for this record', 'warning'); return; }
+  const ok = await confirmModal({
+    title: 'Roll back workspace import?',
+    message: 'This restores only the recorded gateway and profile snapshots. It does not delete provider records, apply profiles, or modify Claude Code configuration. Continue?',
+    confirmLabel: 'Roll Back',
+    danger: true,
+  });
+  if (!ok) return;
+  const result = await rollbackWorkspaceTransaction({
+    transactionId, storage: localStorage, rawStorage: localStorage, profileStorage: Storage,
+  });
+  if (result.ok) notify.toast('Workspace rollback completed and verified', 'success');
+  else notify.toast(`Rollback incomplete: ${(result.errors || []).slice(0, 2).join(', ')}`, 'error');
+  renderWorkspaceRecovery();
+}
+
+export async function dismissWorkspaceRecoveryUi(transactionId) {
+  const result = await dismissRecoveryRecord({ transactionId, storage: localStorage });
+  if (!result.ok) { notify.toast('This record cannot be dismissed safely', 'warning'); return; }
+  notify.toast('Recovery record dismissed', 'info');
+  renderWorkspaceRecovery();
+}
+
 export async function importWorkspaceFile(event) {
   const file = event?.target?.files?.[0];
   if (!file) {
@@ -3297,6 +3443,7 @@ export async function importWorkspaceFile(event) {
   const btn = document.getElementById('importWorkspaceBtn');
   const originalLabel = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = 'Importing…'; }
+  const recovery = createRunJournal(localStorage, { rawStorage: localStorage, mode });
   try {
     const result = await executeWorkspaceImport({
       parsed,
@@ -3326,6 +3473,7 @@ export async function importWorkspaceFile(event) {
         await refreshProviderIndex();
         return collectWorkspaceProviderIds();
       },
+      recovery,
     });
 
     await refreshProviderIndex();
