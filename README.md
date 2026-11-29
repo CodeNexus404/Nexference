@@ -61,6 +61,28 @@ At a high level, the browser UI talks to a local Express API. That API coordinat
 | **Client registry & configuration** | Detects registered clients and provides capability-aware configuration flows. | Understand what Nexference can configure automatically vs. manually. |
 | **Configuration safety** | Preview/diff, backup, atomic write, and verification/re-read for supported config writes, with proxy-disconnect restore and manually initiated backup restore. | Reduce risk when changing client config files. |
 | **Workspace observability** | Environment health, activity, intelligence, topology, playground, and backup views. | Inspect what the system knows and what it changed. |
+| **Workspace portability** | Export/import profiles or versioned workspace backups with preview, conflict handling, and recovery journaling. | Move selected workspace data between browsers/machines without transferring credentials. |
+
+## Workspace Portability
+
+Workspace Portability is available under **Settings → Configuration Profiles** and **Settings → Workspace Backup**. It lets you export selected workspace data as JSON and import it into another browser or machine after a read-only preview. It is useful for manual migration, backup, and reconstruction of provider/profile references without transferring credentials.
+
+### Supported export and import capabilities
+
+- **Profiles:** export one profile (`nexference-profile` v1) or a bundle (`nexference-profile-bundle` v2); import single, bundle, or legacy raw profile files.
+- **Workspace backup:** export schema `1` JSON (`nexference-workspace-backup`) containing custom/adopted providers, safe model lists, allowlisted gateway settings, and profiles.
+- **Workspace import:** strict validation, conflict detection, preview/confirmation, provider import through `POST /api/provider-import`, then gateway restoration and profile saving.
+- **Restoration:** uses provider IDs actually returned by the backend; profiles are saved only and are not automatically applied.
+- **Recovery:** interrupted imports are journaled in browser storage and can be inspected, retried, or rolled back for browser-local snapshots after explicit confirmation.
+
+### Import modes
+
+| Behavior | Skip Existing | Import as New Copy |
+|---|---|---|
+| Existing IDs | Preserved | New IDs generated |
+| Conflicting providers | Skipped | Imported as copies |
+| Existing records overwritten | No | No |
+| References | Existing/imported mappings | Remapped to copied IDs |
 
 ## Screenshots
 
@@ -135,6 +157,47 @@ flowchart LR
 - **Local proxy**: `src/server/proxy/proxyRouter.js`, `proxyStore.js`, `anthropicCodec.js`.
 - **Config safety**: `src/server/config/*` (settings/backup/config services and client-specific stores).
 - **Frontend UI**: `public/index.html`, `public/src/ui/*`, `public/src/components/*`.
+
+### Workspace portability workflow
+
+```text
+Export → Parse → Validate → Plan → Preview → Confirm → Provider Import → Gateway Restore → Profile Restore → Verify → Recovery Journal
+```
+
+The recovery journal is created before writes and updated at each stage; it is not only a final summary. Parsing, validation, and planning are pure browser-side steps. Provider writes happen on the server, while gateway and profile writes use narrow browser-local snapshots. The full import is not atomic across those boundaries.
+
+### Workspace portability modules
+
+| Module | Responsibility |
+|---|---|
+| `public/src/core/profilePortability.js` | Strict profile validation, single/bundle/legacy parsing, skip/copy planning, and export builders. |
+| `public/src/core/workspaceExport.js` | Builds the allowlisted workspace backup, summary, and export filename. |
+| `public/src/core/workspaceImport.js` | Validates backups, detects conflicts, plans skip/copy modes, and emits structured warnings. |
+| `src/server/providers/providerImportService.js` | Revalidates requests, rebuilds provider records, writes stores, verifies persisted values, and compensates on failure. |
+| `public/src/core/gatewayRestore.js` | Restores allowlisted gateway keys from a snapshot and verifies the result. |
+| `public/src/core/profileRestore.js` | Saves profiles only, remaps references, and never applies a profile. |
+| `public/src/core/workspaceRestore.js` | Orchestrates provider import → gateway restore → profile restore → verification using actual backend mappings. |
+| `public/src/core/importRecovery.js` | Defines the recovery journal schema, states, transitions, limits, snapshots, and verified saves. |
+| `public/src/core/workspaceRecovery.js` | Provides read-only inspection, confirmed rollback, Web Locks protection, and manual-backend limitation reporting. |
+| `public/src/core/localStorageSnapshot.js` | Captures and restores only allowlisted browser keys, verifying restored values. |
+
+The HTTP entry point is `src/server/routes/providerImport.js` (`POST /api/provider-import`). UI handlers live in `public/src/ui/app.js`; the backup panels are defined in `public/index.html`.
+
+### Workspace portability data formats
+
+- **Profile files:** single `nexference-profile` v1, bundle `nexference-profile-bundle` v2 (v1 accepted), or legacy raw profile objects.
+- **Workspace backup:** `nexference-workspace-backup` schema `1` with `customProviders`, `adoptedProviders`, `gateway`, and `profiles` categories.
+- **Gateway allowlist:** `gw_custom_format`, `gw_baseurl_<provider>`, `gw_model_<provider>`, and `gw_paid_<provider>`; `gw_key_*` is never read.
+- **Provider import request:** `{ backup, mode, idMappings }`; mappings are allowed in copy mode only and use actual backend IDs for dependent restoration.
+- **Recovery journal:** browser key `nx_workspace_recovery_v1`, schema `1`, with bounded entries for stages, statuses, mappings, and snapshots. Recovery tokens are consistency guards, not authentication secrets.
+
+### Failure handling and concurrency
+
+- Validation failures produce no planned writes.
+- Provider import failure stops dependent gateway/profile restoration; partial provider imports are reported and may need manual reconciliation.
+- Gateway and profile restoration restore recorded snapshots when a write or verification fails.
+- Destructive recovery uses Web Locks with `ifAvailable: true`; missing, busy, or throwing locks fail closed.
+- Recovery re-reads the journal, verifies the recovery token, and rechecks terminal state before committing. An invalid journal entry disables destructive recovery rather than risking partial actions.
 
 ## Technology Stack
 
@@ -275,6 +338,7 @@ Nexference includes several safety mechanisms, but it is **not a security guaran
 - **Atomic write + verification**: settings writes use temp-file + rename and re-read/structural verification.
 - **Secret redaction/safe rendering**: UI/services should avoid exposing raw secrets; do not paste keys into issues/screenshots.
 - **Credential handling**: provider keys are used for requests/tests/proxy flows; avoid storing secrets in provider records.
+- **Workspace portability data protection**: strict allowlists exclude API keys (`gw_key_*`), proxy tokens, environment secrets, runtime state, execution history, and raw Claude settings from exports. Portability imports do not overwrite existing credentials or write Claude settings.
 
 ### Configuration safety pipeline (supported config writes)
 
@@ -295,6 +359,18 @@ This pipeline is most explicitly implemented for the Claude settings store and m
 - Direct (non-proxy) Claude Code applies can write the provider key into `~/.claude/settings.json`; the resulting backups can also contain that key. Use the proxy flow when you want the upstream key to remain only in server memory.
 - Some local configuration and backup API responses return raw settings/backup content. Treat those endpoints as sensitive and never expose the app to untrusted callers.
 - Backups reduce risk but do not replace version control or manual review for critical environments.
+
+## Recovery Limitations
+
+Workspace portability recovery is deliberately conservative:
+
+- Workspace import is not atomic across backend provider stores and browser `localStorage`.
+- Browser-local rollback restores only recorded gateway/profile snapshots; it does not restore arbitrary storage or credentials.
+- Destructive recovery requires the Web Locks API. Busy or unavailable locks fail closed, so no snapshots are restored.
+- Backend provider records are not automatically deleted during rollback. Provider ID mappings remain as evidence for manual recovery.
+- A corrupted or invalid journal record makes the recovery panel unavailable rather than offering risky per-record actions.
+
+See the [Workspace Portability user guide](docs/WORKSPACE-PORTABILITY.md) for step-by-step recovery instructions.
 
 ## Installation and Setup
 
@@ -430,6 +506,12 @@ npm start
 - **Discovery/integration metadata can be incomplete.** Provider metadata, pricing, and model capabilities depend on upstream sources and parsers.
 - **Local-only assumptions.** Security posture assumes trusted local usage; do not treat it as internet-facing auth/hardening.
 - **No formal automated test/CI claims in README.** Validate by running and inspecting the code/app.
+
+## Documentation Links
+
+- [Workspace Portability user guide](docs/WORKSPACE-PORTABILITY.md)
+- [Workspace Portability release notes](docs/WORKSPACE-PORTABILITY-RELEASE-NOTES.md)
+- [Manual UAT checklist](docs/WORKSPACE-PORTABILITY-UAT.md)
 
 ## Roadmap
 
