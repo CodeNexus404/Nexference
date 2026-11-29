@@ -6,6 +6,7 @@ import { applyAppearance } from './ui/appearance.js';
 import { router } from './core/router.js';
 import { notify } from './core/notifications.js';
 import { openProviderConfig } from './components/providerConfig.js';
+import { openDynamicProvider } from './ui/dynamicProvider.js';
 import { toggleCommandPalette } from './components/commandPalette.js';
 import { openWorkflow } from './config/workflow.js';
 import { startFallbackMonitor, tickFallbackMonitor } from './config/fallbackMonitor.js';
@@ -168,6 +169,7 @@ const GLOBALS = {
   openProviderChangesModal: UI.openProviderChangesModal,
   renderPlayground: UI.renderPlayground,
   openProviderConfig: openProviderConfig,
+  openDynamicProvider: openDynamicProvider,
   toggleCommandPalette: toggleCommandPalette,
   openWorkflow: openWorkflow,
   updateShellStatus: UI.updateShellStatus,

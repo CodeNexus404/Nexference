@@ -192,7 +192,7 @@ export function openProviderConfig(providerId) {
         baseUrlInput?.addEventListener('input', () => { workspace.customUrl = baseUrlInput.value; });
         b.querySelectorAll('[data-gw-type]').forEach(btn => {
           btn.addEventListener('click', () => {
-            currentGwFormat = btn.dataset.gwType === 'openai' ? 'openai' : 'anthropic';
+            currentGwFormat = Storage.setCustomFormat(btn.dataset.gwType === 'openai' ? 'openai' : 'anthropic');
             workspace.customFormat = currentGwFormat;
             b.querySelectorAll('[data-gw-type]').forEach(x => x.classList.toggle('is-on', x === btn));
             const pbtn = b.querySelector('[data-act="proxy"]');
@@ -227,7 +227,7 @@ export function openProviderConfig(providerId) {
             const arr = readHistory();
             const h = arr[idx];
             if (!h) return;
-            currentGwFormat = (h.format === 'openai' || h.format === 'openai-compatible') ? 'openai' : 'anthropic';
+            currentGwFormat = Storage.setCustomFormat((h.format === 'openai' || h.format === 'openai-compatible') ? 'openai' : 'anthropic');
             workspace.customFormat = currentGwFormat;
             if (baseUrlInput) { baseUrlInput.value = h.baseUrl || ''; workspace.customUrl = baseUrlInput.value; }
             if (h.model) { Storage.setModel(providerId, h.model); const m = cpField(b, 'model', providerId); if (m) m.value = h.model; }

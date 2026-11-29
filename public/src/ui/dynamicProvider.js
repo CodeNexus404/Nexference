@@ -296,6 +296,6 @@ async function testConnection(id) {
 }
 
 // The confirm modal helper is imported from modal.js (confirmModal).
-
-window.openDynamicProvider = (id) => openDynamicProvider(id);
+// The shell exposes openDynamicProvider as a global for the remaining inline
+// callers; there is no second global assignment here.
 export { openDynamicProvider };

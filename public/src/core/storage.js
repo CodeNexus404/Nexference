@@ -11,6 +11,14 @@ const BASEURL = (id) => `gw_baseurl_${id}`;
 const MODEL = (id) => `gw_model_${id}`;
 const PAID = (id) => `gw_paid_${id}`;
 const CUSTOM_FORMAT = 'gw_custom_format';
+// The two supported Custom Gateway shapes. Anything else (missing, old
+// "openai-compatible" spelling, or hand-edited localStorage) is normalized to a
+// known value before the UI reads it, so a selector can never render with no
+// option chosen.
+const normalizeCustomFormat = (val) => {
+  const v = String(val || '').trim().toLowerCase();
+  return (v === 'openai' || v === 'openai-compatible') ? 'openai' : 'anthropic';
+};
 const PAGE = 'nx_page';
 const THEME = 'nx_theme';
 // Appearance preferences. All are cosmetic and local-only, so they live in the
@@ -61,10 +69,12 @@ export const Storage = {
     localStorage.setItem(PAID(id), on ? '1' : '0');
   },
   getCustomFormat() {
-    return localStorage.getItem(CUSTOM_FORMAT) || 'anthropic';
+    return normalizeCustomFormat(localStorage.getItem(CUSTOM_FORMAT));
   },
   setCustomFormat(val) {
-    localStorage.setItem(CUSTOM_FORMAT, val);
+    const format = normalizeCustomFormat(val);
+    localStorage.setItem(CUSTOM_FORMAT, format);
+    return format;
   },
 
   // Active page (persisted so a refresh restores the correct view)

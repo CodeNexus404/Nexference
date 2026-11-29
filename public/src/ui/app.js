@@ -16,6 +16,7 @@ import { esc, norm, maskKey, highlightJSON, logoHtml, clientLogoHtml, attributeE
 import { createGatewayCard } from '../components/gatewayCard.js';
 import { adoptedToCustomShape } from '../providers/adoptedProvider.js';
 import { customProviderCard, initCustomProviderActions, openAddCustomProviderWizard, refreshDynamicIndex } from './customProvider.js';
+import { openDynamicProvider } from './dynamicProvider.js';
 import { integrationCoverageHTML } from './providerIntegrations.js';
 import { getExecutionCoverage } from '../providers/integrationService.js';
 import { openProviderConfig } from '../components/providerConfig.js';
@@ -587,8 +588,11 @@ function resetTestBtn(id) {
 }
 
 export function setFmt(val) {
-  workspace.customFormat = val;
-  Storage.setCustomFormat(val);
+  // Store the normalized value and use that same value in memory, so the
+  // select, the modal, and the config engine cannot disagree after reload.
+  const format = Storage.setCustomFormat(val);
+  workspace.customFormat = format;
+  return format;
 }
 
 export function setCustomUrl(val) {
@@ -608,6 +612,16 @@ export function filterGatewaysDebounced(val) {
 }
 
 export async function renderGateways() {
+  // The v2.4.0 shell has no legacy `#grid`. The live provider dashboard is
+  // `#cpGrid`, owned by renderCloudProviders(); route refreshes there so there
+  // is one grid, one card markup, and one delegated click path.
+  const cpGrid = document.getElementById('cpGrid');
+  if (cpGrid) {
+    if (document.body?.dataset?.page === 'cloud-providers') await renderCloudProviders();
+    return;
+  }
+
+  // Compatibility for older embeds/tests that still mount the `.card` grid.
   const grid = document.getElementById('grid');
   if (!grid) return;
   grid.innerHTML = '';
@@ -683,9 +697,13 @@ export async function renderGateways() {
     });
   } catch { /* ignore */ }
 
-  document.getElementById('statGw').textContent = gatewayCount;
-  document.getElementById('statFree').textContent = freeModelCount;
-  document.getElementById('statConfigured').textContent = configuredCount;
+  const setStat = (id, value) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = value;
+  };
+  setStat('statGw', gatewayCount);
+  setStat('statFree', freeModelCount);
+  setStat('statConfigured', configuredCount);
 }
 
 export { highlightJSON };
@@ -3299,16 +3317,19 @@ export function renderCloudProviders({ registryFilter: initialRegFilter } = {}) 
       if (!card) return;
       const id = card.dataset.id;
       if (!id) return;
+      // Adopted (`dyn:`) cards are rendered with the custom-card silhouette, but
+      // they use the dedicated dynamic-provider dialog. Classify by ID first so
+      // `data-origin="custom"` cannot route them to the custom-provider modal.
+      if (id.startsWith('dyn:')) { openDynamicProvider(id); return; }
       if (card.classList.contains('custom-gateway-card') || id === 'custom') {
-        if (window.openProviderConfig) { openProviderConfig(id); return; }
+        openProviderConfig(id);
+        return;
       }
       if (card.dataset.origin === 'custom' || id.startsWith('cst:')) {
-        if (window.openCustomProvider) { window.openCustomProvider(id); return; }
+        if (window.openCustomProvider) window.openCustomProvider(id);
+        return;
       }
-      if (id.startsWith('dyn:')) {
-        if (window.openDynamicProvider) { window.openDynamicProvider(id); return; }
-      }
-      if (window.openProviderConfig) { openProviderConfig(id); }
+      openProviderConfig(id);
     });
     grid.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -3319,16 +3340,16 @@ export function renderCloudProviders({ registryFilter: initialRegFilter } = {}) 
       e.preventDefault();
       const id = card.dataset.id;
       if (!id) return;
+      if (id.startsWith('dyn:')) { openDynamicProvider(id); return; }
       if (card.classList.contains('custom-gateway-card') || id === 'custom') {
-        if (window.openProviderConfig) { openProviderConfig(id); return; }
+        openProviderConfig(id);
+        return;
       }
       if (card.dataset.origin === 'custom' || id.startsWith('cst:')) {
-        if (window.openCustomProvider) { window.openCustomProvider(id); return; }
+        if (window.openCustomProvider) window.openCustomProvider(id);
+        return;
       }
-      if (id.startsWith('dyn:')) {
-        if (window.openDynamicProvider) { window.openDynamicProvider(id); return; }
-      }
-      if (window.openProviderConfig) { openProviderConfig(id); }
+      openProviderConfig(id);
     });
   }
   const filtersEl = document.getElementById('cpFilters');
@@ -3676,11 +3697,9 @@ export function renderCloudProviders({ registryFilter: initialRegFilter } = {}) 
     grid.querySelectorAll('.cp-card').forEach(c => {
       const isCustom = c.dataset.origin === 'custom';
       const cid = c.dataset.id;
-      const open = isCustom
-        ? () => { if (window.openCustomProvider) window.openCustomProvider(cid); }
-        : () => openProviderConfig(cid);
-      c.addEventListener('click', open);
-      c.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+      // Card open/keydown is handled once by the delegated listener above. Only
+      // control-specific handlers are bound here; adding another card-level
+      // `click` made one click open the provider dialog twice.
       // Hide subdomain link for Custom Gateway card
       const isCustomGatewayCard = c.classList.contains('custom-gateway-card') || cid === 'custom';
       if (isCustomGatewayCard) {
@@ -3770,10 +3789,8 @@ export function renderCloudProviders({ registryFilter: initialRegFilter } = {}) 
       });
     });
     grid.querySelectorAll('.eco-cp-card').forEach(c => {
-      const id = c.dataset.id;
-      const open = () => { if (id.startsWith('dyn:')) { if (window.openDynamicProvider) window.openDynamicProvider(id); } else if (id.startsWith('cst:')) { if (window.openCustomProvider) window.openCustomProvider(id); } else if (window.openEcosystemProvider) window.openEcosystemProvider(id); };
-      c.addEventListener('click', open);
-      c.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+      // Open behaviour is delegated on the grid; only website links need
+      // per-card handling here so their clicks never bubble to that delegate.
       c.querySelectorAll('.pc-sub-link').forEach(subEl => {
         const go = (ev) => {
           ev.preventDefault();
