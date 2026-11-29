@@ -856,6 +856,10 @@ body[data-page="ecosystem"] #page-ecosystem{display:block}
 .pi-modes label{display:flex;gap:8px;align-items:center;cursor:pointer}
 .pi-note{margin-top:10px;font-size:12px}
 .pi-errors{margin:10px 0;padding-left:20px;color:var(--text-2);font-size:13px;line-height:1.6}
+/* Workspace export (Phase 2) */
+.settings-workspace-export .profile-toolbar{margin-bottom:8px}
+.we-excluded-title{margin:12px 0 0;color:var(--text-2);font-size:12.5px}
+.we-credentials{line-height:1.6}
 /* Configuration Workspace tabs */
 .cfg-tabs{display:flex;gap:6px;margin:4px 0 16px;flex-wrap:wrap}
 .cfg-tab{background:var(--surface-2);border:1px solid var(--border);color:var(--text-2);padding:8px 14px;border-radius:999px;font-size:13px;cursor:pointer;transition:var(--fast)}

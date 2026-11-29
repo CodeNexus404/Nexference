@@ -164,6 +164,7 @@ const GLOBALS = {
   exportProfile: UI.exportProfile,
   exportAllProfiles: UI.exportAllProfiles,
   importProfileFile: UI.importProfileFile,
+  exportWorkspace: UI.exportWorkspace,
   saveCurrentAsProfileFromCfg: UI.saveCurrentAsProfileFromCfg,
   setCfgTab: UI.setCfgTab,
   renderCompatibility: UI.renderCompatibility,

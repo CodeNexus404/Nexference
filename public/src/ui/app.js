@@ -38,6 +38,10 @@ import {
   PROFILE_IMPORT_LIMIT_BYTES,
   parseProfileFile, buildImportPlan, executeImportPlan,
 } from '../core/profilePortability.js';
+import {
+  WORKSPACE_BACKUP_KIND, WORKSPACE_SCHEMA_VERSION,
+  buildWorkspaceExport, collectGatewaySettings, workspaceBackupFilename,
+} from '../core/workspaceExport.js';
 
 // Project a client's fallback plan into the shape renderTopology expects.
 // Returns null when the master switch is off or the plan has no configured
@@ -2988,6 +2992,129 @@ function downloadJSON(obj, filename) {
   a.download = filename;
   a.click();
   URL.revokeObjectURL(a.href);
+}
+
+// ── Workspace export (Phase 2) ────────────────────────────────────────────
+// Read-only collection: GET endpoints, localStorage reads of allowlisted
+// gateway keys only, and the existing profile storage. No writes, no Claude
+// settings/backup access, no provider discovery or runtime mutation.
+
+async function fetchExportJSON(url) {
+  const res = await fetch(url, { method: 'GET' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+async function collectWorkspaceExportSources() {
+  const exclusions = [];
+  let customProviders = [];
+  let adoptedProviders = [];
+
+  try {
+    const data = await fetchExportJSON('/api/custom-providers');
+    customProviders = Array.isArray(data.providers) ? data.providers : [];
+  } catch (error) {
+    exclusions.push(`Custom provider definitions unavailable: ${error.message}`);
+  }
+  try {
+    const data = await fetchExportJSON('/api/dynamic-providers');
+    adoptedProviders = Array.isArray(data.providers) ? data.providers : [];
+  } catch (error) {
+    exclusions.push(`Adopted provider definitions unavailable: ${error.message}`);
+  }
+
+  const customModels = {};
+  const adoptedModels = {};
+  const modelTasks = [];
+  for (const provider of customProviders) {
+    const id = provider && provider.id;
+    if (typeof id !== 'string' || !id) continue;
+    modelTasks.push(fetchExportJSON(`/api/custom-providers/${encodeURIComponent(id)}/stored-models`)
+      .then((data) => { customModels[id] = Array.isArray(data.models) ? data.models : []; })
+      .catch((error) => { exclusions.push(`Models unavailable for ${id}: ${error.message}`); }));
+  }
+  for (const provider of adoptedProviders) {
+    const id = provider && provider.id;
+    if (typeof id !== 'string' || !id) continue;
+    modelTasks.push(fetchExportJSON(`/api/dynamic-providers/${encodeURIComponent(id)}/stored-models`)
+      .then((data) => { adoptedModels[id] = Array.isArray(data.models) ? data.models : []; })
+      .catch((error) => { exclusions.push(`Models unavailable for ${id}: ${error.message}`); }));
+  }
+  await Promise.all(modelTasks);
+
+  const gateway = collectGatewaySettings({
+    keys: Storage.listLocalStorageKeys(),
+    read: (key) => Storage.readLocalStorageValue(key),
+  });
+  exclusions.push(...gateway.issues);
+
+  const profiles = Storage.listProfiles()
+    .map((entry) => Storage.getProfile(entry && entry.id))
+    .filter(Boolean);
+
+  return { customProviders, adoptedProviders, customModels, adoptedModels, gateway, profiles, exclusions };
+}
+
+// The preview is the only point at which a download is authorised. Escape,
+// backdrop and Cancel resolve false; only the explicit Download button resolves
+// true. Nothing is written in either branch.
+function showWorkspaceExportPreview(backup) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => { if (!settled) { settled = true; resolve(value); } };
+    const s = backup.summary;
+    const exclusionList = s.exclusions.length
+      ? `<ul class="pi-list">${s.exclusions.map((item) => `<li class="pi-item">${esc(item)}</li>`).join('')}</ul>`
+      : '';
+    openModal({
+      title: 'Export workspace',
+      subtitle: `${WORKSPACE_BACKUP_KIND} · schema v${WORKSPACE_SCHEMA_VERSION}`,
+      size: 'wide',
+      bodyHTML: `<div class="we-preview">
+        <p class="pi-summary">Review what will be saved. Your current workspace is not changed by this export.</p>
+        <div class="pi-counts">
+          <span>Custom providers <b>${s.customProviders}</b></span>
+          <span>Adopted providers <b>${s.adoptedProviders}</b></span>
+          <span>Gateway settings <b>${s.gatewaySettings}</b></span>
+          <span>Configuration profiles <b>${s.profiles}</b></span>
+          <span>Models <b>${s.customModels + s.adoptedModels}</b></span>
+        </div>
+        <p class="muted pi-note we-credentials"><b>Credentials are not included.</b> API keys, proxy tokens, environment secrets, raw Claude Code settings and Claude configuration backups are never exported. Configure credentials again on the destination machine.</p>
+        ${s.excludedRecords ? `<p class="muted we-excluded-title">Excluded / unsupported records: <b>${s.excludedRecords}</b></p>${exclusionList}` : ''}
+        <div class="modal-actions">
+          <button class="btn btn2" data-act="cancel">Cancel</button>
+          <button class="btn btn-go" data-act="download">Download JSON</button>
+        </div>
+      </div>`,
+      onClose: () => finish(false),
+      onMount: (body, ctrl) => {
+        body.querySelector('[data-act="cancel"]').addEventListener('click', () => { finish(false); ctrl.close(); });
+        body.querySelector('[data-act="download"]').addEventListener('click', () => { finish(true); ctrl.close(); });
+      },
+    });
+  });
+}
+
+export async function exportWorkspace() {
+  const btn = document.getElementById('exportWorkspaceBtn');
+  const originalLabel = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Preparing…'; }
+  try {
+    const sources = await collectWorkspaceExportSources();
+    const backup = buildWorkspaceExport(sources);
+    const confirmed = await showWorkspaceExportPreview(backup);
+    if (!confirmed) {
+      notify.toast('Workspace export cancelled — nothing changed', 'info');
+      return;
+    }
+    const filename = workspaceBackupFilename(backup.exportedAt);
+    downloadJSON(backup, filename);
+    notify.toast(`Workspace exported: ${filename}`, 'success');
+  } catch (error) {
+    notify.toast(`Workspace export failed: ${error.message}`, 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = originalLabel; }
+  }
 }
 
 export function createProfile() {

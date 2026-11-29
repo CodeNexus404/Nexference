@@ -204,6 +204,24 @@ export const Storage = {
     localStorage.removeItem(APPLIED);
   },
 
+  // Workspace export needs to enumerate browser-local keys so it can select
+  // only the allowlisted gateway settings. Callers must filter before reading;
+  // no secret value is ever fetched by the export collector.
+  listLocalStorageKeys() {
+    const keys = [];
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (typeof key === 'string') keys.push(key);
+      }
+    } catch { /* storage unavailable */ }
+    return keys;
+  },
+  readLocalStorageValue(key) {
+    try { return localStorage.getItem(key); }
+    catch { return null; }
+  },
+
   // Seed defaults for every provider on first load (mirrors the original loop).
   initProviderDefaults(providers) {
     providers.forEach((p) => {
