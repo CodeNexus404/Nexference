@@ -282,7 +282,9 @@
               <h3>Workspace Backup</h3>
               <p class="muted">Back up custom and adopted providers, their safe model lists, gateway settings and configuration profiles as one versioned JSON file for manual transfer to another machine.</p>
               <div class="profile-toolbar">
+                <button class="btn btn2" id="importWorkspaceBtn" onclick="importWorkspaceFile()">Import Workspace</button>
                 <button class="btn btn-go" id="exportWorkspaceBtn" onclick="exportWorkspace()">Export Workspace</button>
+                <input type="file" id="workspaceImportInput" accept="application/json,.json" hidden onchange="importWorkspaceFile(event)">
               </div>
               <p class="muted pi-note">Credentials are never included — configure them again on the destination machine. Exporting does not change this workspace.</p>
             </div>

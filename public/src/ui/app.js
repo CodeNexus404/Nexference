@@ -36,12 +36,16 @@ import { renderTopology, readProxyState } from '../components/topology.js';
 import { fallbackStore } from '../config/fallbackStore.js';
 import {
   PROFILE_IMPORT_LIMIT_BYTES,
-  parseProfileFile, buildImportPlan, executeImportPlan,
+  parseProfileFile, buildImportPlan, executeImportPlan, makeProfileId,
 } from '../core/profilePortability.js';
 import {
   WORKSPACE_BACKUP_KIND, WORKSPACE_SCHEMA_VERSION,
   buildWorkspaceExport, collectGatewaySettings, workspaceBackupFilename,
 } from '../core/workspaceExport.js';
+import {
+  WORKSPACE_IMPORT_LIMIT_BYTES, parseWorkspaceBackup, buildWorkspaceImportPlan,
+} from '../core/workspaceImport.js';
+import { executeWorkspaceImport } from '../core/workspaceRestore.js';
 
 // Project a client's fallback plan into the shape renderTopology expects.
 // Returns null when the master switch is off or the plan has no configured
@@ -3112,6 +3116,243 @@ export async function exportWorkspace() {
     notify.toast(`Workspace exported: ${filename}`, 'success');
   } catch (error) {
     notify.toast(`Workspace export failed: ${error.message}`, 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = originalLabel; }
+  }
+}
+
+// ── Workspace import (Phase 5) ─────────────────────────────────────────────
+// Read/validate/preview first; only an explicit Confirm calls the Phase 4
+// provider endpoint and then restores browser-local gateway/profile settings.
+
+function collectWorkspaceProviderIds() {
+  const ids = new Set(PROVIDERS.map((p) => p && p.id).filter(Boolean));
+  for (const p of (workspace.dynamicProviders || [])) if (p && p.id) ids.add(p.id);
+  for (const p of (workspace.customProviders || [])) if (p && p.id) ids.add(p.id);
+  return ids;
+}
+
+async function collectWorkspaceImportSnapshot() {
+  await refreshProviderIndex();
+  const gateway = collectGatewaySettings({
+    keys: Storage.listLocalStorageKeys(),
+    read: (key) => Storage.readLocalStorageValue(key),
+  });
+  return {
+    customProviders: workspace.customProviders || [],
+    adoptedProviders: workspace.dynamicProviders || [],
+    profiles: Storage.listProfiles(),
+    gatewayProviderIds: new Set(gateway.providers.map((entry) => entry.provider).filter(Boolean)),
+    gatewayCustomFormat: gateway.customFormat,
+    knownProviderIds: collectWorkspaceProviderIds(),
+  };
+}
+
+function showWorkspaceImportErrors(errors, fileName) {
+  const items = (Array.isArray(errors) ? errors : []).slice(0, 10)
+    .map((entry) => `<li>${esc(typeof entry === 'string' ? entry : entry?.message || entry?.code || 'Invalid backup')}</li>`)
+    .join('');
+  openModal({
+    title: 'Workspace import failed',
+    subtitle: fileName || 'workspace backup',
+    size: 'compact',
+    bodyHTML: `<p class="confirm-msg">No workspace data was changed. Fix the file and try again.</p><ul class="pi-errors">${items}</ul><div class="modal-actions"><button class="btn btn2" data-act="close">Close</button></div>`,
+    onMount: (body, ctrl) => {
+      body.querySelector('[data-act="close"]').addEventListener('click', () => ctrl.close());
+    },
+  });
+  notify.toast('Invalid workspace backup', 'error');
+}
+
+function showWorkspaceImportPreview(parsed, existing, fileName) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => { if (!settled) { settled = true; resolve(value); } };
+    const draw = (host, mode, ctrl) => {
+      const plan = buildWorkspaceImportPlan(parsed, existing, { mode });
+      const c = plan.counts;
+      const rows = [
+        ...plan.customProviders.slice(0, 5).map((p) => `<li class="pi-item"><div class="pi-item-main"><b>Provider</b> ${esc(p.name)}</div><div class="pi-item-status">${esc(p.id)}</div></li>`),
+        ...plan.adoptedProviders.slice(0, 5).map((p) => `<li class="pi-item"><div class="pi-item-main"><b>Adopted provider</b> ${esc(p.name)}</div><div class="pi-item-status">${esc(p.id)}</div></li>`),
+        ...plan.gateway.providers.slice(0, 5).map((entry) => `<li class="pi-item"><div class="pi-item-main"><b>Gateway</b> ${esc(entry.provider)}</div><div class="pi-item-status">${esc([entry.baseUrl, entry.model, entry.paid === undefined ? '' : entry.paid ? 'paid' : 'free'].filter(Boolean).join(' · '))}</div></li>`),
+        ...plan.profiles.slice(0, 5).map((profile) => `<li class="pi-item"><div class="pi-item-main"><b>Profile</b> ${esc(profile.name)}</div><div class="pi-item-status">${esc(profile.id)} · ${esc(profile.provider || profile.runtime || '—')}</div></li>`),
+      ].join('');
+      const warnings = plan.warnings.slice(0, 6)
+        .map((warning) => `<li>${esc(warning.message || warning)}</li>`).join('');
+      host.innerHTML = `
+        <div class="wi-preview">
+          <p class="pi-summary">Review the planned changes. Nothing is written until you confirm; providers are imported through the secure endpoint first.</p>
+          <div class="pi-counts">
+            <span>Custom providers <b>${c.customProviders}</b></span>
+            <span>Adopted providers <b>${c.adoptedProviders}</b></span>
+            <span>Gateway settings <b>${c.gatewaySettings}</b></span>
+            <span>Profiles <b>${c.profiles}</b></span>
+            <span>Skipped <b class="pi-warn">${c.skippedDuplicates}</b></span>
+          </div>
+          ${rows ? `<ul class="pi-list">${rows}</ul>` : '<p class="muted pi-note">No eligible changes were found in this backup.</p>'}
+          ${warnings ? `<ul class="pi-errors">${warnings}</ul>` : ''}
+          <div class="pi-modes">
+            <label><input type="radio" name="workspaceImportMode" value="skip"${mode === 'skip' ? ' checked' : ''}> Skip mode — preserve existing IDs and settings (recommended)</label>
+            <label><input type="radio" name="workspaceImportMode" value="copy"${mode === 'copy' ? ' checked' : ''}> Copy mode — regenerate IDs and remap references</label>
+          </div>
+          <p class="muted pi-note we-credentials"><b>Credentials are never imported.</b> API keys, proxy tokens and Claude configuration are untouched. Restored profiles are saved only — they are never applied automatically.</p>
+          <p class="muted pi-note">Provider stores and browser settings are separate storage boundaries; partial failures are reported per category.</p>
+          <div class="modal-actions">
+            <button class="btn btn2" data-act="cancel">Cancel</button>
+            <button class="btn btn-go" data-act="confirm">Confirm import</button>
+          </div>
+        </div>`;
+      host.querySelectorAll('input[name="workspaceImportMode"]').forEach((radio) => {
+        radio.addEventListener('change', () => { if (radio.checked) draw(host, radio.value, ctrl); });
+      });
+      host.querySelector('[data-act="cancel"]').addEventListener('click', () => { finish(null); ctrl.close(); });
+      host.querySelector('[data-act="confirm"]').addEventListener('click', () => {
+        finish(host.querySelector('input[name="workspaceImportMode"]:checked')?.value || 'skip');
+        ctrl.close();
+      });
+    };
+    openModal({
+      title: 'Import workspace',
+      subtitle: fileName || 'workspace backup',
+      size: 'wide',
+      bodyHTML: '<div class="wi-preview-host"></div>',
+      onClose: () => finish(null),
+      onMount: (body, ctrl) => draw(body.querySelector('.wi-preview-host'), 'skip', ctrl),
+    });
+  });
+}
+
+function showWorkspaceImportSummary(result, fileName) {
+  const categories = result?.categories || {};
+  // Provider counts arrive as { customProviders, adoptedProviders, total };
+  // browser-restoration counts are plain numbers. Never render the object
+  // itself, and never double-count the convenience `total` field.
+  const countValue = (value) => {
+    if (typeof value === 'number') return value;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    return Object.entries(value)
+      .filter(([key, item]) => key !== 'total' && Number.isInteger(item))
+      .reduce((sum, [, item]) => sum + item, 0);
+  };
+  const rows = [['Providers', categories.providers], ['Gateway', categories.gateway], ['Profiles', categories.profiles]]
+    .map(([label, category]) => {
+      const status = typeof category?.status === 'string' ? category.status : 'unknown';
+      const detail = [
+        category?.restored !== undefined ? `restored ${countValue(category.restored)}` : '',
+        category?.imported !== undefined ? `imported ${countValue(category.imported)}` : '',
+        category?.skipped !== undefined ? `skipped ${countValue(category.skipped)}` : '',
+        category?.failed !== undefined ? `failed ${countValue(category.failed)}` : '',
+        category?.invalid !== undefined ? `invalid ${category.invalid}` : '',
+      ].filter(Boolean).join(' · ');
+      return `<li class="pi-item"><div class="pi-item-main"><b>${esc(label)}</b> <span class="pi-flag ${status === 'failed' ? 'dup' : 'missing'}">${esc(status)}</span></div>${detail ? `<div class="pi-item-status">${esc(detail)}</div>` : ''}</li>`;
+    }).join('');
+  const errors = (result?.errors || []).slice(0, 8).map((error) => `<li>${esc(error)}</li>`).join('');
+  const warnings = (result?.warnings || []).slice(0, 8).map((warning) => `<li>${esc(warning)}</li>`).join('');
+  openModal({
+    title: result?.ok ? 'Workspace import complete' : 'Workspace import finished with issues',
+    subtitle: fileName || 'workspace backup',
+    size: 'wide',
+    bodyHTML: `<div class="wi-summary">
+      <p class="pi-summary">${result?.ok ? 'Provider, gateway and profile categories completed.' : 'Review the per-category outcome below. Successfully imported providers were not deleted.'}</p>
+      <ul class="pi-list">${rows}</ul>
+      ${warnings ? `<p class="muted pi-note">Warnings</p><ul class="pi-errors">${warnings}</ul>` : ''}
+      ${errors ? `<p class="muted pi-note">Errors</p><ul class="pi-errors">${errors}</ul>` : ''}
+      <p class="muted pi-note">This operation is not atomic across the provider stores and browser storage. Imported profiles were saved only, never applied.</p>
+      <div class="modal-actions"><button class="btn btn2" data-act="close">Close</button></div>
+    </div>`,
+    onMount: (body, ctrl) => {
+      body.querySelector('[data-act="close"]').addEventListener('click', () => ctrl.close());
+    },
+  });
+}
+
+export async function importWorkspaceFile(event) {
+  const file = event?.target?.files?.[0];
+  if (!file) {
+    const input = document.getElementById('workspaceImportInput');
+    if (input) { input.value = ''; input.click(); }
+    else notify.toast('Workspace import input not found', 'error');
+    return;
+  }
+  if (event.target) event.target.value = '';
+  if (file.size > WORKSPACE_IMPORT_LIMIT_BYTES) {
+    notify.toast(`Workspace backup is too large (max ${WORKSPACE_IMPORT_LIMIT_BYTES} bytes)`, 'error');
+    return;
+  }
+
+  let text;
+  try { text = await file.text(); }
+  catch { notify.toast('Could not read workspace backup', 'error'); return; }
+
+  const parsed = parseWorkspaceBackup(text, { byteSize: file.size });
+  if (!parsed.ok) { showWorkspaceImportErrors(parsed.errors, file.name); return; }
+
+  const existing = await collectWorkspaceImportSnapshot();
+  const mode = await showWorkspaceImportPreview(parsed, existing, file.name || 'workspace backup');
+  if (!mode) { notify.toast('Workspace import cancelled — nothing changed', 'info'); return; }
+
+  const plan = buildWorkspaceImportPlan(parsed, existing, { mode });
+  if (!plan.ok) { showWorkspaceImportErrors(plan.errors, file.name); return; }
+
+  const btn = document.getElementById('importWorkspaceBtn');
+  const originalLabel = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Importing…'; }
+  try {
+    const result = await executeWorkspaceImport({
+      parsed,
+      plan,
+      mode,
+      existing,
+      storage: {
+        listProfiles: () => Storage.listProfiles(),
+        getProfile: (id) => Storage.getProfile(id),
+        saveProfile: (profile) => Storage.saveProfile(profile),
+      },
+      rawStorage: localStorage,
+      makeProfileId,
+      importProviders: async ({ backup, mode: importMode, idMappings }) => {
+        const res = await fetch('/api/provider-import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ backup, mode: importMode, idMappings }),
+        });
+        let data;
+        try { data = await res.json(); }
+        catch { return { ok: false, errors: [{ code: 'INVALID_PROVIDER_IMPORT_RESPONSE', path: 'response' }] }; }
+        if (!res.ok && data?.ok !== false) return { ...data, ok: false, httpStatus: res.status };
+        return data;
+      },
+      refreshKnownProviderIds: async () => {
+        await refreshProviderIndex();
+        return collectWorkspaceProviderIds();
+      },
+    });
+
+    await refreshProviderIndex();
+    await fetchCachedModels().catch(() => {});
+    refreshProfileUI();
+    const page = document.body?.dataset?.page;
+    if (page === 'workspace') renderWorkspace();
+    else if (page === 'cloud-providers') renderCloudProviders();
+    else if (page === 'settings') renderSettings();
+
+    if (result.ok) {
+      const counts = [
+        `providers ${result.providers?.imported?.customProviders || 0}+${result.providers?.imported?.adoptedProviders || 0}`,
+        `gateway ${result.gateway?.restored || 0}`,
+        `profiles ${result.profiles?.restored || 0}`,
+      ].join(' · ');
+      notify.toast(`Workspace imported — ${counts}`, 'success');
+      notify.log(`Workspace import complete — ${counts}`, 't-ok');
+    } else {
+      notify.toast('Workspace import finished with issues — see details', 'warning');
+      notify.log('Workspace import finished with issues', 't-err');
+    }
+    showWorkspaceImportSummary(result, file.name || 'workspace backup');
+  } catch (error) {
+    const message = `Workspace import failed: ${error?.message || error}`;
+    notify.toast(message, 'error');
+    showWorkspaceImportErrors([message], file.name);
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = originalLabel; }
   }
