@@ -1,6 +1,6 @@
 // Ecosystem Discovery (v2.1.0) — simplified discovery experience.
 // Shows discovered providers, sources, and adoption workflow.
-import { esc } from '../components/util.js';
+import { esc, safeHttpUrl } from '../components/util.js';
 import { router } from '../core/router.js';
 import { notify } from '../core/notifications.js';
 import { openModal } from '../components/modal.js';
@@ -244,8 +244,8 @@ async function openEcosystemProvider(id) {
             <div class="eco-detail-name">${esc(p.name)}</div>
             <div class="muted">${esc(p.description || '')}</div>
             <div class="eco-detail-links">
-              ${p.website ? `<a href="${esc(p.website)}" target="_blank" rel="noopener noreferrer">Website</a>` : ''}
-              ${p.documentationUrl ? `<a href="${esc(p.documentationUrl)}" target="_blank" rel="noopener noreferrer">Docs</a>` : ''}
+              ${p.website ? `<a href="${safeHttpUrl(p.website)}" target="_blank" rel="noopener noreferrer">Website</a>` : ''}
+              ${p.documentationUrl ? `<a href="${safeHttpUrl(p.documentationUrl)}" target="_blank" rel="noopener noreferrer">Docs</a>` : ''}
               ${hasLinks ? '<span class="muted">·</span>' : ''}
               <span class="muted">${(p.sources || []).map((s) => esc(s.sourceName)).filter(Boolean).join(', ') || 'no source metadata'}</span>
             </div>
@@ -274,8 +274,8 @@ async function openEcosystemProvider(id) {
             <div class="eco-src-list">
               ${(p.sources || []).map((s) => `<div>${badge(s.sourceId, 'badge-muted')} <span class="muted">${esc(s.trustLevel || '')} · ${esc(s.sourceName || '')}</span></div>`).join('') || '<div class="muted">No source metadata.</div>'}
             </div>
-            ${p.endpoints && p.endpoints.length ? `<h3>Endpoints</h3><div class="eco-src-list">${p.endpoints.map((e) => `<div class="muted">${esc(e.type || '')}: <a href="${esc(e.url)}" target="_blank" rel="noopener noreferrer">${esc(e.url)}</a></div>`).join('')}</div>` : ''}
-            ${p.repository ? `<h3>Repository</h3><div class="eco-src-list"><div><a href="${esc(p.repository)}" target="_blank" rel="noopener noreferrer">${esc(p.repository)}</a></div></div>` : ''}
+            ${p.endpoints && p.endpoints.length ? `<h3>Endpoints</h3><div class="eco-src-list">${p.endpoints.map((e) => `<div class="muted">${esc(e.type || '')}: <a href="${safeHttpUrl(e.url)}" target="_blank" rel="noopener noreferrer">${esc(e.url)}</a></div>`).join('')}</div>` : ''}
+            ${p.repository ? `<h3>Repository</h3><div class="eco-src-list"><div><a href="${safeHttpUrl(p.repository)}" target="_blank" rel="noopener noreferrer">${esc(p.repository)}</a></div></div>` : ''}
           </div>
         </div>
       </div>`,

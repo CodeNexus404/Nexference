@@ -65,7 +65,7 @@ function trendRow(t) {
 function attentionCard(a) {
   const sevClass = a.severity === 'IMPORTANT' ? 'att-important' : a.severity === 'WARNING' ? 'att-warning' : 'att-info';
   const actions = (a.actions || []).map((act) =>
-    `<button class="btn btn2 sm" data-intel-action="${esc(act.token)}" data-payload='${esc(JSON.stringify(act.payload || {}))}' type="button">${esc(act.label)}</button>`
+    `<button class="btn btn2 sm" data-intel-action="${esc(act.token)}" data-payload="${esc(JSON.stringify(act.payload || {}))}" type="button">${esc(act.label)}</button>`
   ).join(' ');
   return `<div class="card ic-att ${sevClass}">
     <div class="ic-att-head"><span class="ic-att-title">${esc(a.title)}</span></div>
@@ -77,7 +77,7 @@ function attentionCard(a) {
 // ── Recommendations ──
 function recommendationCard(r) {
   const actions = (r.actions || []).map((act) =>
-    `<button class="btn btn-go sm" data-intel-action="${esc(act.token)}" data-payload='${esc(JSON.stringify(act.payload || {}))}' type="button">${esc(act.label)}</button>`
+    `<button class="btn btn-go sm" data-intel-action="${esc(act.token)}" data-payload="${esc(JSON.stringify(act.payload || {}))}" type="button">${esc(act.label)}</button>`
   ).join(' ');
   return `<div class="card ic-rec">
     <div class="ic-rec-head">

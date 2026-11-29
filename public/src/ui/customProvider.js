@@ -1,6 +1,6 @@
 // Custom Provider UI (v2.1.0) — renders custom provider cards, onboarding wizard,
 // and detail modals. Uses existing design system and modal architecture.
-import { esc, svgLogo } from '../components/util.js';
+import { esc, svgLogo, jsString } from '../components/util.js';
 import { fallbackStore } from '../config/fallbackStore.js';
 import { notify } from '../core/notifications.js';
 import { openModal, confirmModal } from '../components/modal.js';
@@ -199,10 +199,10 @@ export function customProviderCard(p) {
   else if (site) {
     try { const u = site.startsWith('http') ? new URL(site) : new URL('https://' + site); subDom = u.hostname; } catch {}
   }
-  const logoImg = (src, fbUrl) => `<img src="${src}" alt="" loading="lazy" onerror="if(!this.hu){this.hu=1;fetch('${fbUrl}').then(r=>r.json()).then(d=>{if(d&&d.ok&&d.url){this.src=d.url}else{this.style.display='none';this.nextElementSibling.style.display=''}}).catch(()=>{this.style.display='none';this.nextElementSibling.style.display=''})}else{this.style.display='none';this.nextElementSibling.style.display=''}" /><span class="mono-fallback" style="display:none">${svgLogo(p)}</span>`;
+  const logoImg = (src, fbUrl) => `<img src="${esc(src)}" alt="" loading="lazy" onerror="if(!this.hu){this.hu=1;fetch(${jsString(fbUrl)}).then(r=>r.json()).then(d=>{if(d&&d.ok&&d.url){this.src=d.url}else{this.style.display='none';this.nextElementSibling.style.display=''}}).catch(()=>{this.style.display='none';this.nextElementSibling.style.display=''})}else{this.style.display='none';this.nextElementSibling.style.display=''}" /><span class="mono-fallback" style="display:none">${svgLogo(p)}</span>`;
   const favSrc = p.logo
     ? (p.logo.startsWith('data:')
-      ? `<img src="${p.logo}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display=''" /><span class="mono-fallback" style="display:none">${svgLogo(p)}</span>`
+      ? `<img src="${esc(p.logo)}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display=''" /><span class="mono-fallback" style="display:none">${svgLogo(p)}</span>`
       : logoImg(`/api/ecosystem/logo?url=${encodeURIComponent(p.logo)}`, site ? `/api/custom-providers/favicon?url=${encodeURIComponent(site)}&format=data` : ''))
     : `<span class="mono-fallback">${svgLogo(p)}</span>`;
 
@@ -786,9 +786,9 @@ export async function openCustomProviderDetail(id) {
       <div class="pc-head">
         <div class="pc-logo">${logoUrl
           ? (logoUrl.startsWith('data:')
-            ? `<img src="${logoUrl}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display=''" /><span class="mono-fallback" style="display:none">${svgLogo(logoP)}</span>`
+            ? `<img src="${esc(logoUrl)}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display=''" /><span class="mono-fallback" style="display:none">${svgLogo(logoP)}</span>`
             : website
-              ? `<img src="/api/ecosystem/logo?url=${encodeURIComponent(logoUrl)}" alt="" loading="lazy" onerror="if(!this.hu){this.hu=1;fetch('/api/custom-providers/favicon?url=${encodeURIComponent(website)}&format=data').then(r=>r.json()).then(d=>{if(d&&d.ok&&d.url){this.src=d.url}else{this.style.display='none';this.nextElementSibling.style.display=''}}).catch(()=>{this.style.display='none';this.nextElementSibling.style.display=''})}else{this.style.display='none';this.nextElementSibling.style.display=''}" /><span class="mono-fallback" style="display:none">${svgLogo(logoP)}</span>`
+              ? `<img src="/api/ecosystem/logo?url=${encodeURIComponent(logoUrl)}" alt="" loading="lazy" onerror="if(!this.hu){this.hu=1;fetch(${jsString('/api/custom-providers/favicon?url=' + encodeURIComponent(website) + '&format=data')}).then(r=>r.json()).then(d=>{if(d&&d.ok&&d.url){this.src=d.url}else{this.style.display='none';this.nextElementSibling.style.display=''}}).catch(()=>{this.style.display='none';this.nextElementSibling.style.display=''})}else{this.style.display='none';this.nextElementSibling.style.display=''}" /><span class="mono-fallback" style="display:none">${svgLogo(logoP)}</span>`
               : `<img src="/api/ecosystem/logo?url=${encodeURIComponent(logoUrl)}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display=''" /><span class="mono-fallback" style="display:none">${svgLogo(logoP)}</span>`)
           : `<span class="mono-fallback">${svgLogo(logoP)}</span>`
         }</div>

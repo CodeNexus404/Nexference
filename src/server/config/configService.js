@@ -48,7 +48,7 @@ export function diffConfigs(current, next) {
   const nxtEnv = nxt.env || {};
   const envKeys = new Set([...Object.keys(curEnv), ...Object.keys(nxtEnv)]);
   envKeys.forEach((k) => {
-    const sensitive = k.toLowerCase().includes('key') || k.toLowerCase().includes('token') || k.toLowerCase().includes('helper');
+    const sensitive = /key|token|secret|helper/i.test(k);
     track(`env.${k}`, curEnv[k], nxtEnv[k], sensitive);
   });
 

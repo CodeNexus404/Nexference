@@ -7,7 +7,8 @@ export function esc(s) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 // Escape a value for safe use INSIDE a CSS attribute selector, e.g.
@@ -22,6 +23,27 @@ export function attributeEscape(v) {
 
 export function norm(u) {
   return u && u.endsWith('/') ? u : (u || '') + '/';
+}
+
+// Serialize a value for use INSIDE a JS string literal in an inline HTML
+// handler. JSON.stringify handles quotes/backslashes; HTML-encoding the result
+// keeps the surrounding HTML attribute intact.
+export function jsString(value) {
+  return JSON.stringify(String(value))
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// Only http(s) links are safe to place in href/target=_blank sinks.
+export function safeHttpUrl(value) {
+  try {
+    const u = new URL(String(value));
+    return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : '';
+  } catch {
+    return '';
+  }
 }
 
 // Mask a secret for display (e.g. sk-ant-••••••••1234). Never used for storage
@@ -67,16 +89,19 @@ export function clientLogoHtml(c) {
     <text x="24" y="25.5" dominant-baseline="central" text-anchor="middle" font-family="Sora, system-ui, sans-serif" font-weight="800" font-size="17" letter-spacing="-.5" fill="${a}">${mono}</text>
   </svg>`;
   if (c.logo) {
-    return `<img src="${c.logo}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display=''" /><span class="mono-fallback" style="display:none">${fallback}</span>`;
+    return `<img src="${esc(c.logo)}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display=''" /><span class="mono-fallback" style="display:none">${fallback}</span>`;
   }
   return `<span class="mono-fallback">${fallback}</span>`;
 }
 
 // Lightweight JSON syntax highlighter for config previews. Returns HTML with
-// <span> wrappers — the input is JSON (already safe), and the preview path masks
-// secrets before this runs, so no raw key is ever emitted.
+// <span> wrappers. Escape markup first: config values are local file/user data,
+// not trusted HTML. Quotes are left intact so the JSON token regex still works.
 export function highlightJSON(json) {
-  return json
+  return String(json)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
     .replace(/("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g, (match) => {
       let cls = 'b';
       if (/^"/.test(match)) {

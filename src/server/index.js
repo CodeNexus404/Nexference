@@ -37,6 +37,42 @@ const __dirname = dirname(__filename);
 
 export const PORT = 3000;
 
+const LOOPBACK_HOSTS = new Set([
+  'localhost',
+  '127.0.0.1',
+  '::1',
+  '[::1]',
+  '0:0:0:0:0:0:0:1',
+]);
+
+// Nexference is a local desktop app. Reject Host/Origin values that try to
+// make a loopback server look same-origin to an attacker-controlled domain
+// (DNS rebinding). Missing headers are allowed for non-browser local clients.
+export function isLoopbackHostHeader(value) {
+  if (!value) return true;
+  const raw = String(value).trim().toLowerCase();
+  let withoutPort;
+  if (raw.startsWith('[')) {
+    withoutPort = raw.slice(0, raw.indexOf(']') + 1);
+  } else if (raw.split(':').length > 2) {
+    // Bare IPv6 (no brackets/port separator to parse safely).
+    withoutPort = raw;
+  } else {
+    withoutPort = raw.replace(/:\d+$/, '');
+  }
+  return LOOPBACK_HOSTS.has(withoutPort);
+}
+
+export function isAllowedLocalOrigin(value) {
+  if (!value) return true;
+  try {
+    const u = new URL(value);
+    return (u.protocol === 'http:' || u.protocol === 'https:') && isLoopbackHostHeader(u.host);
+  } catch {
+    return false;
+  }
+}
+
 // Builds (but does not start) the Express application. Keeping construction
 // separate from listening makes the server composable for future milestones
 // (e.g. mounting additional routers) without changing startup behaviour.
@@ -46,6 +82,15 @@ export function createApp() {
   // Prevent crashes from killing the process
   process.on('uncaughtException', (err) => console.error('[uncaught]', err.message));
   process.on('unhandledRejection', (err) => console.error('[unhandled rejection]', err?.message || err));
+
+  // Local-only guard: the loopback bind limits network reachability, and this
+  // prevents a rebinding page from using its own domain as a same-origin Host.
+  app.use((req, res, next) => {
+    if (!isLoopbackHostHeader(req.headers.host) || !isAllowedLocalOrigin(req.headers.origin)) {
+      return res.status(403).json({ error: 'Nexference is local-only; unexpected Host or Origin.' });
+    }
+    next();
+  });
 
   // Favicons/logos are persisted as base64 data URLs inside provider records,
   // so the JSON body must accept multi-MB payloads on create/update.
@@ -122,7 +167,7 @@ async function fetchCustomProviderModelsBackground() {
 export function startServer() {
   const app = createApp();
 
-  app.listen(PORT, () => {
+  app.listen(PORT, '127.0.0.1', () => {
     console.log('');
     console.log('  ⚡ Nexference — AI Coding Gateway Switcher');
     console.log(`  → http://localhost:${PORT}`);

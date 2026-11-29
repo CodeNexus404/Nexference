@@ -52,7 +52,7 @@ function backupExisting() {
   const dest = backupFilename();
   try {
     console.log(`  💾 Backing up settings.json → ${dest}`);
-    writeFileSync(dest, readFileSync(SETTINGS_PATH, 'utf-8'), 'utf-8');
+    writeFileSync(dest, readFileSync(SETTINGS_PATH, 'utf-8'), { encoding: 'utf-8', mode: 0o600 });
     return dest;
   } catch (err) {
     throw new Error(`backup failed (${err.message}) — refusing to overwrite the live config`);
@@ -109,7 +109,7 @@ export function writeSettings(config) {
   // POSIX and effectively atomic on the same volume on Windows — with retry +
   // copy fallback for locked destinations on Windows).
   const tmp = `${SETTINGS_PATH}.tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(tmp, JSON.stringify(merged, null, 2) + '\n', 'utf-8');
+  writeFileSync(tmp, JSON.stringify(merged, null, 2) + '\n', { encoding: 'utf-8', mode: 0o600 });
   atomicRenameSync(tmp, SETTINGS_PATH);
 
   // Verify: re-read and structurally compare. If anything is off, we have the

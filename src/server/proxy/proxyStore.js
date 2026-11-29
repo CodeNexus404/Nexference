@@ -37,7 +37,9 @@ export function arm({ providerId, providerName, baseUrl, format, model, apiKey, 
   session.model = model;
   session.apiKey = apiKey;
   session.armedAt = new Date().toISOString();
-  session.previousConfig = previousConfig || null;
+  // A re-arm must not capture the proxy config Nexference itself wrote. Keep the
+  // original pre-proxy snapshot until a successful disarm consumes it.
+  session.previousConfig = session.previousConfig || previousConfig || null;
   return token;
 }
 

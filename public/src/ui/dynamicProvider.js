@@ -3,7 +3,7 @@
 // integration state, provenance, models, and connection status.
 //
 // No secrets are ever shown: the modal displays metadata + test OUTCOME only.
-  import { esc } from '../components/util.js';
+  import { esc, jsString, safeHttpUrl } from '../components/util.js';
   import { claudeCodeCompatibility } from '../providers/registry.js';
 import { router } from '../core/router.js';
 import { notify } from '../core/notifications.js';
@@ -25,7 +25,7 @@ function integrationBadge(level) {
 function logoHtml(p) {
   if (p.logo && p.logo.url && p.logo.source && p.logo.source !== 'fallback') {
     const src = '/api/ecosystem/logo?url=' + encodeURIComponent(p.logo.url);
-    return `<img class="pc-logo-sm" src="${src}" alt="" loading="lazy" onerror="this.outerHTML='<div class=&quot;pc-logo-sm&quot;>' + ${JSON.stringify(initials(p.name))} + '</div>'" />`;
+    return `<img class="pc-logo-sm" src="${esc(src)}" alt="" loading="lazy" onerror="this.outerHTML='<div class=&quot;pc-logo-sm&quot;>' + ${jsString(initials(p.name))} + '</div>'" />`;
   }
   return `<div class="pc-logo-sm">${esc(initials(p.name))}</div>`;
 }
@@ -75,8 +75,8 @@ async function openDynamicProvider(id) {
             <div class="eco-detail-name">${esc(p.name)}</div>
             <div class="muted">${esc(p.compatibilityNote || '')}</div>
             <div class="eco-detail-links">
-              ${p.website ? `<a href="${esc(p.website)}" target="_blank" rel="noopener noreferrer">Website ↗</a>` : ''}
-              ${p.documentationUrl ? `<a href="${esc(p.documentationUrl)}" target="_blank" rel="noopener noreferrer">Docs ↗</a>` : ''}
+              ${p.website ? `<a href="${safeHttpUrl(p.website)}" target="_blank" rel="noopener noreferrer">Website ↗</a>` : ''}
+              ${p.documentationUrl ? `<a href="${safeHttpUrl(p.documentationUrl)}" target="_blank" rel="noopener noreferrer">Docs ↗</a>` : ''}
             </div>
             <div class="eco-detail-badges">${badge('Ecosystem')} ${integrationBadge(integ.level)} ${badge('logo: ' + (p.logo?.source || 'fallback'), 'badge-muted')}</div>
           </div>

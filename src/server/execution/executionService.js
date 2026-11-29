@@ -248,10 +248,13 @@ export async function compareExecutions(req) {
       parameters, key: ref.key || key, stream,
     };
     const validation = await validateExecution(single);
-    if (!validation.executable) { out.push({ ref, validation, executionId: null }); continue; }
+    // Never echo a caller-supplied key back in the comparison response.
+    const publicRef = { ...ref };
+    delete publicRef.key;
+    if (!validation.executable) { out.push({ ref: publicRef, validation, executionId: null }); continue; }
     const id = randomUUID();
     executions.set(id, { id, emitter: new EventEmitter(), buffered: [], done: false, aborted: false, controller: null, record: makeRecord(id, single) });
-    out.push({ ref, validation, executionId: id });
+    out.push({ ref: publicRef, validation, executionId: id });
     enqueue(id, single);
   }
   return { executions: out };

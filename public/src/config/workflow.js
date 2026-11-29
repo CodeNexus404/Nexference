@@ -33,10 +33,9 @@ function glyph(name) {
   return GLYPHS[name] || GLYPHS.user;
 }
 
-// v0.5.0 draft persistence — so an in-progress configuration survives a refresh
-// or a detour to another page. Only non-sensitive selection state + the generated
-// config are stored (no API keys; lastConfig already masks secrets in its display
-// path, and the live write path re-derives from the key + engine on apply).
+// Draft persistence — keep only non-sensitive selection state. Generated config
+// is deliberately NOT persisted: it can contain raw keys, and it is regenerated
+// from the current selection/key when the user reaches Review after a resume.
 const DRAFT_KEY = 'nx_wf_draft';
 
 function saveDraft(wf) {
@@ -48,7 +47,6 @@ function saveDraft(wf) {
       model: wf.model,
       step: wf.step,
       generated: wf.generated,
-      lastConfig: wf.generated ? wf.lastConfig : null,
     }));
   } catch { /* ignore quota errors */ }
 }
@@ -65,8 +63,15 @@ function loadDraftInto(wf) {
     if (d.model) wf.model = d.model;
     if (d.step) wf.step = Math.max(1, Math.min(5, d.step > 1 ? d.step - 1 : 1));
     wf.generated = !!d.generated;
-    wf.lastConfig = d.lastConfig || null;
-    return !!d.lastConfig;
+    // Never restore a persisted generated config. Older drafts may contain raw
+    // keys; Review regenerates it from the current key + selection on resume.
+    wf.lastConfig = null;
+    if (Object.prototype.hasOwnProperty.call(d, 'lastConfig')) {
+      const clean = { ...d };
+      delete clean.lastConfig;
+      try { localStorage.setItem(DRAFT_KEY, JSON.stringify(clean)); } catch { /* ignore */ }
+    }
+    return true;
   } catch { return false; }
 }
 
@@ -76,9 +81,9 @@ export function discardDraft() {
 
 export function hasUsableDraft() {
   try {
-    const raw = localStorage.getItem(DRAFT_KEY);
-    if (!raw) return false;
-    return !!(JSON.parse(raw).lastConfig);
+    const d = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null');
+    if (!d || typeof d !== 'object') return false;
+    return !!(d.connectionType || d.provider || d.runtime || d.model || d.generated || d.step > 1);
   } catch { return false; }
 }
 
@@ -765,6 +770,15 @@ function maskConfigForPreview(config) {
     const m = /^(echo\s+)('?)(.*)\2$/.exec(c.apiKeyHelper);
     const key = m ? m[3] : c.apiKeyHelper;
     c.apiKeyHelper = m ? `${m[1]}${m[2]}${maskKey(key)}${m[2]}` : maskKey(key);
+  }
+  // Bearer providers carry the raw key in env (e.g. ANTHROPIC_AUTH_TOKEN,
+  // OPENAI_API_KEY). Mask every credential-shaped env value, not just helpers.
+  if (c.env && typeof c.env === 'object') {
+    for (const k of Object.keys(c.env)) {
+      if (/key|token|secret|helper/i.test(k) && typeof c.env[k] === 'string') {
+        c.env[k] = maskKey(c.env[k]);
+      }
+    }
   }
   return c;
 }

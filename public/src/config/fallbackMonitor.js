@@ -184,9 +184,9 @@ async function switchTo(clientId, targets, idx) {
       }
       try {
         const r = await armLocalProxy({ providerId: t.provider, model: t.model, apiKey });
-        ok = !!(r && r.armed);
+        ok = !!(r && r.ok && r.data?.armed);
         if (!ok) {
-          const why = (r && (r.error || r.message)) || 'arm failed';
+          const why = (r?.data && (r.data.error || r.data.message)) || (r && (r.error || r.message)) || 'arm failed';
           notify.log(`Fallback arm failed for ${t.provider}: ${why}`, 't-err');
           recordActivity('fallback', `Arm failed for ${t.provider} — ${why}`);
           return false;

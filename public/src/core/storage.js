@@ -184,7 +184,12 @@ export const Storage = {
   importProfile(obj) {
     const src = obj?.profile || obj;
     if (!src || !src.name) return null;
-    let id = src.id && !this.getProfile(src.id) ? src.id : 'p_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+    // Imported IDs land in inline JS handlers. Never trust an arbitrary value
+    // from a profile file; mint a safe ID for anything outside our own shape.
+    const safeId = typeof src.id === 'string' && /^p_[A-Za-z0-9_-]+$/.test(src.id) ? src.id : null;
+    const id = safeId && !this.getProfile(safeId)
+      ? safeId
+      : 'p_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
     return this.saveProfile({ ...src, id });
   },
 
