@@ -266,6 +266,11 @@
             <div class="panel settings-profiles">
               <h3>Configuration Profiles</h3>
               <p class="muted">Profiles reference a provider &amp; model &mdash; they never store secrets.</p>
+              <div class="profile-toolbar">
+                <button class="btn btn2" onclick="importProfileFile()">Import Profile</button>
+                <button class="btn btn2" id="exportProfilesBtn" onclick="exportAllProfiles()">Export Profiles</button>
+                <input type="file" id="profileImportInput" accept="application/json,.json" hidden onchange="importProfileFile(event)">
+              </div>
               <div class="profile-list" id="profileList"></div>
               <div class="profile-new">
                 <input id="profileName" class="inp" placeholder="Profile name (e.g. Work)">

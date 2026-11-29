@@ -836,6 +836,26 @@ body[data-page="ecosystem"] #page-ecosystem{display:block}
 .profile-acts .btn{padding:6px 12px;font-size:12.5px}
 .profile-new{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:auto}
 .profile-new .inp{flex:1;min-width:160px}
+/* Profile import / export (Phase 1) */
+.profile-toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.profile-toolbar .btn{white-space:nowrap}
+.btn:disabled{opacity:.45;cursor:not-allowed;transform:none;box-shadow:none}
+.pi-summary{margin:0 0 8px;color:var(--text-2);font-size:13px}
+.pi-counts{display:flex;flex-wrap:wrap;gap:8px 14px;padding:10px 12px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:12.5px;color:var(--text-2)}
+.pi-counts b{color:var(--text)}
+.pi-counts .pi-ok{color:var(--success,var(--accent))}
+.pi-counts .pi-warn{color:var(--warning,var(--danger))}
+.pi-list{list-style:none;margin:12px 0;padding:0;display:flex;flex-direction:column;gap:7px;max-height:38vh;overflow:auto}
+.pi-item{padding:9px 11px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:12.5px}
+.pi-item-main{display:flex;flex-wrap:wrap;gap:6px;align-items:baseline}
+.pi-item-status{margin-top:3px;color:var(--text-2)}
+.pi-flag{font-size:11px;padding:2px 7px;border-radius:999px;white-space:nowrap}
+.pi-flag.dup{background:var(--error-soft);color:var(--error)}
+.pi-flag.missing{background:var(--warning-soft,var(--surface-2));color:var(--warning,var(--text-2))}
+.pi-modes{display:flex;flex-direction:column;gap:7px;margin-top:10px;font-size:13px;color:var(--text-2)}
+.pi-modes label{display:flex;gap:8px;align-items:center;cursor:pointer}
+.pi-note{margin-top:10px;font-size:12px}
+.pi-errors{margin:10px 0;padding-left:20px;color:var(--text-2);font-size:13px;line-height:1.6}
 /* Configuration Workspace tabs */
 .cfg-tabs{display:flex;gap:6px;margin:4px 0 16px;flex-wrap:wrap}
 .cfg-tab{background:var(--surface-2);border:1px solid var(--border);color:var(--text-2);padding:8px 14px;border-radius:999px;font-size:13px;cursor:pointer;transition:var(--fast)}

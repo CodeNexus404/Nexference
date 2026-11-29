@@ -6,6 +6,8 @@
 // Security note: raw API keys are stored only in localStorage under gw_key_<id>
 // (the architecture's existing, explicit choice). Profiles store provider/model
 // references only — never secrets.
+import { buildSingleExport, buildBundleExport, parseProfileDocument } from './profilePortability.js';
+
 const KEY = (id) => `gw_key_${id}`;
 const BASEURL = (id) => `gw_baseurl_${id}`;
 const MODEL = (id) => `gw_model_${id}`;
@@ -172,25 +174,20 @@ export const Storage = {
   exportProfile(id) {
     const full = this.getProfile(id);
     if (!full) return null;
-    return { kind: 'nexference-profile', version: 1, profile: full };
+    return buildSingleExport(full);
   },
-  // Export every profile at once (bulk backup).
+  // Export every profile at once as a versioned bundle (references only).
   exportAllProfiles() {
     const list = this.listProfiles();
-    return { kind: 'nexference-profile-bundle', version: 1, profiles: list.map((p) => this.getProfile(p.id)).filter(Boolean) };
+    return buildBundleExport(list.map((p) => this.getProfile(p.id)).filter(Boolean));
   },
-  // Import a profile object. If no id is present, one is minted; name collisions
-  // are avoided by appending a suffix. Returns the stored profile.
+  // Strict single-profile import for programmatic callers. File imports must go
+  // through the preview/confirm flow in the UI; a bundle is refused here so no
+  // caller can silently write multiple profiles.
   importProfile(obj) {
-    const src = obj?.profile || obj;
-    if (!src || !src.name) return null;
-    // Imported IDs land in inline JS handlers. Never trust an arbitrary value
-    // from a profile file; mint a safe ID for anything outside our own shape.
-    const safeId = typeof src.id === 'string' && /^p_[A-Za-z0-9_-]+$/.test(src.id) ? src.id : null;
-    const id = safeId && !this.getProfile(safeId)
-      ? safeId
-      : 'p_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
-    return this.saveProfile({ ...src, id });
+    const parsed = parseProfileDocument(obj);
+    if (!parsed.ok || parsed.format === 'bundle' || !parsed.profiles.length) return null;
+    return this.saveProfile(parsed.profiles[0]);
   },
 
   // Applied configuration metadata (client/provider/model/appliedAt/status).

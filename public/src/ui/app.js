@@ -34,6 +34,10 @@ import { modelService } from '../models/modelService.js';
 import { renderModelPicker } from '../components/modelPicker.js';
 import { renderTopology, readProxyState } from '../components/topology.js';
 import { fallbackStore } from '../config/fallbackStore.js';
+import {
+  PROFILE_IMPORT_LIMIT_BYTES,
+  parseProfileFile, buildImportPlan, executeImportPlan,
+} from '../core/profilePortability.js';
 
 // Project a client's fallback plan into the shape renderTopology expects.
 // Returns null when the master switch is off or the plan has no configured
@@ -814,6 +818,21 @@ function setCrumb(name) {
   if (c) c.innerHTML = '';
 }
 
+// The Workspace profile panel is built from localStorage, not the server env.
+// Keeping it in its own helper lets an import refresh it in place (no reload).
+function renderWorkspaceProfiles() {
+  const wsProfiles = document.getElementById('wsProfiles');
+  if (!wsProfiles) return;
+  const profiles = Storage.listProfiles();
+  wsProfiles.innerHTML = profiles.length
+    ? profiles.map((p) => {
+        const full = Storage.getProfile(p.id) || {};
+        const prov = full.provider ? (getProvider(full.provider)?.name || full.provider) : '—';
+        return `<div class="profile-row"><div><b>${esc(p.name)}</b> <span class="muted">${esc(prov)} · ${esc(full.model || '?')}</span></div><button class="btn btn2" onclick="applyProfile('${p.id}')">Use</button></div>`;
+      }).join('')
+    : '<div class="muted">No profiles yet — save one from Settings.</div>';
+}
+
 export function renderWorkspace() {
   updateCrumb('Workspace');
   const section = document.getElementById('page-workspace');
@@ -1087,17 +1106,7 @@ async function renderWorkspaceFromEnv(env) {
 `;
 
   // Profiles (references only, no secrets)
-  const wsProfiles = document.getElementById('wsProfiles');
-  if (wsProfiles) {
-    const profiles = Storage.listProfiles();
-    wsProfiles.innerHTML = profiles.length
-      ? profiles.map((p) => {
-          const full = Storage.getProfile(p.id) || {};
-          const prov = full.provider ? (getProvider(full.provider)?.name || full.provider) : '—';
-          return `<div class="profile-row"><div><b>${esc(p.name)}</b> <span class="muted">${esc(prov)} · ${esc(full.model || '?')}</span></div><button class="btn btn2" onclick="applyProfile('${p.id}')">Use</button></div>`;
-        }).join('')
-      : '<div class="muted">No profiles yet — save one from Settings.</div>';
-  }
+  renderWorkspaceProfiles();
 
   fillWsModelIntel();
   fillWsProviderIntel();
@@ -1348,17 +1357,24 @@ function renderCfgSubProfiles(host) {
     <div class="panel">
       <h3>Configuration Profiles</h3>
       <p class="muted">Reusable selections — a client, connection, provider/runtime and model. References only; they never store secrets. Rename, duplicate, or export/import them as portable JSON.</p>
+      <div class="profile-toolbar">
+        <button class="btn btn2" onclick="importProfileFile()">Import Profile</button>
+        <button class="btn btn2" id="cfgExportProfilesBtn" onclick="exportAllProfiles()">Export Profiles</button>
+      </div>
       <div id="cfgProfileList" class="profile-list"></div>
       <div class="profile-new">
         <input id="cfgProfileName" class="inp" placeholder="Profile name (e.g. Work / Local / OSS)" />
         <button class="btn btn-go" onclick="saveCurrentAsProfileFromCfg()">Save current as profile</button>
-        <button class="btn btn2" onclick="exportAllProfiles()">Export all</button>
-        <label class="btn btn2">Import<input type="file" accept="application/json,.json" hidden onchange="importProfileFile(event)"></label>
       </div>
     </div>`;
   const list = host.querySelector('#cfgProfileList');
   const profiles = Storage.listProfiles();
-  if (!profiles.length) { list.innerHTML = '<div class="muted">No profiles yet.</div>'; return; }
+  const exportBtn = host.querySelector('#cfgExportProfilesBtn');
+  if (exportBtn) exportBtn.disabled = profiles.length === 0;
+  if (!profiles.length) {
+    list.innerHTML = '<div class="muted">No profiles yet — save the current configuration or use <b>Import Profile</b>.</div>';
+    return;
+  }
   list.innerHTML = profiles.map(p => {
     const full = Storage.getProfile(p.id) || {};
     const clientName = full.client ? getClient(full.client).name : 'Claude Code';
@@ -1389,7 +1405,7 @@ export function saveCurrentAsProfileFromCfg() {
   Storage.saveProfile({ id: 'p_' + Date.now().toString(36), name, client, connectionType, sourceType: connectionType, provider, runtime, model });
   notify.toast(`Saved profile “${name}”`, 'success');
   const inp = document.getElementById('cfgProfileName'); if (inp) inp.value = '';
-  renderCfgSubProfiles(document.getElementById('cfgSubview'));
+  refreshProfileUI();
 }
 
 // ── Compatibility Explorer (v0.6.0) ──
@@ -2755,7 +2771,12 @@ export function renderProfiles() {
   const list = document.getElementById('profileList');
   if (!list) return;
   const profiles = Storage.listProfiles();
-  if (!profiles.length) { list.innerHTML = '<div class="muted">No profiles yet — save one from the Configuration page or the wizard.</div>'; return; }
+  const exportBtn = document.getElementById('exportProfilesBtn');
+  if (exportBtn) exportBtn.disabled = profiles.length === 0;
+  if (!profiles.length) {
+    list.innerHTML = '<div class="muted">No profiles yet — save one from the Configuration page or the wizard, or use <b>Import Profile</b> above.</div>';
+    return;
+  }
   list.innerHTML = profiles.map(p => {
     const full = Storage.getProfile(p.id) || {};
     const clientName = full.client ? getClient(full.client).name : 'Claude Code';
@@ -2770,14 +2791,18 @@ export function renderProfiles() {
         <button class="btn btn2" onclick="exportProfile('${p.id}')">Export</button>
         <button class="btn btn2 danger" onclick="deleteProfile('${p.id}')">Delete</button>
       </div></div>`;
-  }).join('') +
-  `<div class="profile-row profile-row-import">
-     <div class="muted">Import profiles from a JSON export:</div>
-     <div class="profile-acts">
-       <button class="btn btn2" onclick="exportAllProfiles()">Export all</button>
-       <label class="btn btn2">Import<input type="file" accept="application/json,.json" hidden onchange="importProfileFile(event)"></label>
-     </div>
-   </div>`;
+  }).join('');
+}
+
+// Refresh every browser-local profile surface after a profile mutation. No page
+// reload and no backend call — localStorage remains the source of truth.
+export function refreshProfileUI() {
+  renderProfiles();
+  renderWorkspaceProfiles();
+  if (_cfgTab === 'profiles') {
+    const sub = document.getElementById('cfgSubview');
+    if (sub) renderCfgSubProfiles(sub);
+  }
 }
 
 export function renameProfilePrompt(id) {
@@ -2786,15 +2811,13 @@ export function renameProfilePrompt(id) {
   if (!name || !name.trim()) return;
   Storage.renameProfile(id, name.trim());
   notify.toast('Profile renamed', 'success');
-  renderProfiles();
-  if (document.body.dataset.page === 'configuration') renderConfiguration();
+  refreshProfileUI();
 }
 
 export function duplicateProfile(id) {
   Storage.duplicateProfile(id);
   notify.toast('Profile duplicated', 'success');
-  renderProfiles();
-  if (document.body.dataset.page === 'configuration') renderConfiguration();
+  refreshProfileUI();
 }
 
 export function exportProfile(id) {
@@ -2805,33 +2828,157 @@ export function exportProfile(id) {
 }
 
 export function exportAllProfiles() {
+  const profiles = Storage.listProfiles();
+  if (!profiles.length) { notify.toast('No profiles to export', 'warning'); return; }
   const obj = Storage.exportAllProfiles();
   downloadJSON(obj, 'nexference-profiles.json');
-  notify.toast('All profiles exported', 'success');
+  notify.toast(`Exported ${profiles.length} profile${profiles.length === 1 ? '' : 's'}`, 'success');
 }
 
-export function importProfileFile(event) {
-  const file = event.target.files && event.target.files[0];
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = () => {
-    try {
-      const data = JSON.parse(reader.result);
-      if (Array.isArray(data.profiles)) {
-        data.profiles.forEach((p) => Storage.importProfile(p));
-        notify.toast(`Imported ${data.profiles.length} profiles`, 'success');
-      } else {
-        Storage.importProfile(data);
-        notify.toast('Profile imported', 'success');
-      }
-      renderProfiles();
-      if (document.body.dataset.page === 'configuration') renderConfiguration();
-    } catch {
-      notify.toast('Invalid profile file', 'error');
+// Provider ids known to this browser/installation. Curated ids are always
+// available; adopted/custom ids come from the cached workspace index and the
+// local custom-provider API. Only ids are read — no credentials are involved.
+async function collectKnownProviderIds() {
+  const ids = new Set(PROVIDERS.map((p) => p.id));
+  for (const p of (workspace.dynamicProviders || [])) if (p && p.id) ids.add(p.id);
+  for (const p of (workspace.customProviders || [])) if (p && p.id) ids.add(p.id);
+  try {
+    const res = await fetch('/api/custom-providers');
+    if (res.ok) {
+      const data = await res.json();
+      for (const p of (data.providers || [])) if (p && p.id) ids.add(p.id);
     }
-  };
-  reader.readAsText(file);
-  event.target.value = '';
+  } catch { /* local API unavailable — cached ids still apply */ }
+  return ids;
+}
+
+function importPreviewHTML(plan, parsed, mode) {
+  const c = plan.counts;
+  const rows = plan.entries.map((e) => {
+    const action = e.action === 'skip' ? 'Skip' : e.action === 'copy' ? 'New copy' : 'Import';
+    const flags = [
+      e.duplicate ? '<span class="pi-flag dup">duplicate id</span>' : '',
+      e.missingProvider ? `<span class="pi-flag missing">missing provider: ${esc(e.profile.provider)}</span>` : '',
+    ].filter(Boolean).join(' ');
+    return `<li class="pi-item">
+      <div class="pi-item-main"><b>${esc(e.profile.name)}</b><span class="muted"> ${esc(e.profile.id)}</span>${flags ? ` ${flags}` : ''}</div>
+      <div class="pi-item-status">${action} · ${esc(e.reason)}</div>
+    </li>`;
+  }).join('');
+  const meta = parsed.format === 'bundle'
+    ? `${parsed.profiles.length} profiles · bundle v${parsed.version}`
+    : `1 profile · ${parsed.format === 'single' ? `single v${parsed.version}` : 'legacy profile'}`;
+  return `
+    <p class="pi-summary">${esc(meta)}</p>
+    <div class="pi-counts">
+      <span>Total <b>${c.total}</b></span>
+      <span>To import <b class="pi-ok">${c.import + c.copy}</b></span>
+      <span>Skipped <b>${c.skip}</b></span>
+      <span>Duplicates <b>${c.duplicates}</b></span>
+      <span>Missing providers <b class="pi-warn">${c.missingProviders}</b></span>
+    </div>
+    <ul class="pi-list">${rows}</ul>
+    <div class="pi-modes">
+      <label><input type="radio" name="profileImportMode" value="skip"${mode === 'skip' ? ' checked' : ''}> Skip existing profile IDs (recommended)</label>
+      <label><input type="radio" name="profileImportMode" value="copy"${mode === 'copy' ? ' checked' : ''}> Import all as new copies (regenerate IDs)</label>
+    </div>
+    <p class="muted pi-note">Nothing is written until you confirm. Existing profiles are preserved.</p>
+    <div class="modal-actions">
+      <button class="btn btn2" data-act="cancel">Cancel</button>
+      <button class="btn btn-go" data-act="confirm">Confirm import</button>
+    </div>`;
+}
+
+// The preview is the only place a write is authorised. Escape, backdrop, and
+// Cancel all resolve null; only the explicit Confirm button resolves a mode.
+function showImportPreview(parsed, fileName, knownProviderIds) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => { if (!settled) { settled = true; resolve(value); } };
+    openModal({
+      title: 'Import profiles',
+      subtitle: fileName,
+      size: 'wide',
+      bodyHTML: '<div class="pi-preview"></div>',
+      onClose: () => finish(null),
+      onMount: (body, ctrl) => {
+        const host = body.querySelector('.pi-preview');
+        const draw = (mode) => {
+          const plan = buildImportPlan(parsed, {
+            existingProfiles: Storage.listProfiles(),
+            knownProviderIds,
+            mode,
+          });
+          host.innerHTML = importPreviewHTML(plan, parsed, mode);
+          host.querySelectorAll('input[name="profileImportMode"]').forEach((radio) => {
+            radio.addEventListener('change', () => { if (radio.checked) draw(radio.value); });
+          });
+          host.querySelector('[data-act="cancel"]').addEventListener('click', () => { finish(null); ctrl.close(); });
+          host.querySelector('[data-act="confirm"]').addEventListener('click', () => {
+            const chosen = host.querySelector('input[name="profileImportMode"]:checked')?.value || 'skip';
+            finish(chosen);
+            ctrl.close();
+          });
+        };
+        draw('skip');
+      },
+    });
+  });
+}
+
+function showImportErrors(errors) {
+  const items = errors.slice(0, 10).map((e) => `<li>${esc(e)}</li>`).join('');
+  openModal({
+    title: 'Import failed',
+    size: 'compact',
+    bodyHTML: `<p class="confirm-msg">No profiles were changed. Fix the file and try again.</p><ul class="pi-errors">${items}</ul><div class="modal-actions"><button class="btn btn2" data-act="close">Close</button></div>`,
+    onMount: (body, ctrl) => {
+      body.querySelector('[data-act="close"]').addEventListener('click', () => ctrl.close());
+    },
+  });
+  notify.toast('Invalid profile file', 'error');
+}
+
+export async function importProfileFile(event) {
+  const file = event?.target?.files?.[0];
+  if (!file) {
+    const input = document.getElementById('profileImportInput');
+    if (input) { input.value = ''; input.click(); }
+    else notify.toast('Profile import input not found', 'error');
+    return;
+  }
+  // Reset immediately so selecting the same file twice still fires onchange.
+  if (event.target) event.target.value = '';
+  if (file.size > PROFILE_IMPORT_LIMIT_BYTES) {
+    notify.toast(`Profile file is too large (max ${PROFILE_IMPORT_LIMIT_BYTES} bytes)`, 'error');
+    return;
+  }
+
+  let text;
+  try { text = await file.text(); }
+  catch { notify.toast('Could not read profile file', 'error'); return; }
+
+  const parsed = parseProfileFile(text);
+  if (!parsed.ok) { showImportErrors(parsed.errors); return; }
+
+  const knownProviderIds = await collectKnownProviderIds();
+  const mode = await showImportPreview(parsed, file.name || 'profile file', knownProviderIds);
+  if (!mode) { notify.toast('Import cancelled — no profiles changed', 'info'); return; }
+
+  const plan = buildImportPlan(parsed, {
+    existingProfiles: Storage.listProfiles(),
+    knownProviderIds,
+    mode,
+  });
+  const result = executeImportPlan(plan, { storage: Storage });
+  if (!result.ok) { notify.toast(`Import failed: ${result.error}`, 'error'); return; }
+
+  refreshProfileUI();
+  const count = result.saved.length;
+  notify.toast(count
+    ? `Imported ${count} profile${count === 1 ? '' : 's'}${result.skipped ? ` · skipped ${result.skipped}` : ''}`
+    : `No profiles imported${result.skipped ? ` (${result.skipped} skipped)` : ''}`,
+  count ? 'success' : 'info');
 }
 
 function downloadJSON(obj, filename) {
@@ -2858,7 +3005,7 @@ export function createProfile() {
   Storage.saveProfile({ id, name, client, connectionType, sourceType: connectionType, provider, runtime, model });
   notify.toast(`Saved profile “${name}”`, 'success');
   const inp = document.getElementById('profileName'); if (inp) inp.value = '';
-  renderProfiles();
+  refreshProfileUI();
 }
 
 export function applyProfile(id) {
@@ -2880,7 +3027,7 @@ export function applyProfile(id) {
 
 export function deleteProfile(id) {
   Storage.deleteProfile(id);
-  renderProfiles();
+  refreshProfileUI();
 }
 
 export function workspaceQuickTest() {
