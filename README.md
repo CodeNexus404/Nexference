@@ -366,9 +366,9 @@ Workspace portability recovery is deliberately conservative:
 
 - Workspace import is not atomic across backend provider stores and browser `localStorage`.
 - Browser-local rollback restores only recorded gateway/profile snapshots; it does not restore arbitrary storage or credentials.
-- Destructive recovery requires the Web Locks API. Busy or unavailable locks fail closed, so no snapshots are restored.
-- Backend provider records are not automatically deleted during rollback. Provider ID mappings remain as evidence for manual recovery.
-- A corrupted or invalid journal record makes the recovery panel unavailable rather than offering risky per-record actions.
+- Destructive recovery and explicit backend removal require the Web Locks API. Busy or unavailable locks fail closed, so no destructive action is taken.
+- Backend provider records are not automatically deleted during rollback. The explicit **Remove imported workspace** action deletes only records that still carry the matching import transaction marker; missing or unowned records are skipped.
+- A corrupted or invalid journal record is preserved under a quarantine key before a new import starts anew, so one stale record no longer blocks every future import.
 
 See the [Workspace Portability user guide](docs/WORKSPACE-PORTABILITY.md) for step-by-step recovery instructions.
 

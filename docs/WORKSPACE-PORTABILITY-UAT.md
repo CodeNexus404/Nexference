@@ -186,7 +186,7 @@ Allowed statuses: `PASS`, `FAIL`, `NOT RUN`.
   2. Select **Inspect Details** on the transaction card.
   3. Review the evidence and limitation text.
   4. Reopen the panel and repeat inspection.
-- **Expected result:** The panel is read-only until an explicit action is chosen. Details show safe evidence, provider ID mappings, and the statement that backend provider records require manual recovery and are not deleted automatically. Repeated inspection does not change data.
+- **Expected result:** The panel is read-only until an explicit action is chosen. Details show safe evidence, provider ID mappings, backend status, recorded removal outcome, and the statement that rollback does not delete backend provider records automatically. Repeated inspection does not change data.
 - **Actual result:** ____________________
 - **Status:** NOT RUN
 - **Notes:** ____________________
@@ -199,7 +199,7 @@ Allowed statuses: `PASS`, `FAIL`, `NOT RUN`.
   2. Select **Roll Back**.
   3. Read the confirmation and confirm the rollback.
   4. Inspect gateway settings, profiles, credentials, unrelated storage, and backend providers.
-- **Expected result:** Recorded browser-local snapshots are restored and verified. Newly imported gateway keys and profiles are removed where snapshots existed. Credentials and unrelated settings are unchanged. Backend provider records are not automatically deleted and the result reports manual backend recovery as required.
+- **Expected result:** Recorded browser-local snapshots are restored and verified. Newly imported gateway keys and profiles are removed where snapshots existed. Credentials and unrelated settings are unchanged. Backend provider records are not deleted by rollback; the **Remove imported workspace** action remains available for explicit, marker-verified cleanup.
 - **Actual result:** ____________________
 - **Status:** NOT RUN
 - **Notes:** ____________________
@@ -253,6 +253,31 @@ Allowed statuses: `PASS`, `FAIL`, `NOT RUN`.
   4. Inspect the imported provider records through the API or edit screen.
   5. Open each imported custom provider's edit screen and observe the preselected logo option.
 - **Expected result:** All three choices and their safe logo values are restored exactly. An uploaded image remains an allowlisted base64 image URL only in `logo.url`; the initials provider has no logo URL. Each edit screen preselects the same restored choice. No credential is restored or used to fetch a logo.
+- **Actual result:** ____________________
+- **Status:** NOT RUN
+- **Notes:** ____________________
+
+## UAT-19 — Remove backend providers from one imported transaction
+
+- **Preconditions:** A completed import recorded a transaction marker and provider ID mappings. At least one imported provider has not been manually edited or replaced. No other tab is performing recovery or removal.
+- **Steps:**
+  1. Open **Settings → Workspace Backup → Review Recovery**.
+  2. Select **Remove imported workspace** on the transaction card and read the confirmation.
+  3. Confirm the removal.
+  4. Inspect the imported providers through the API or edit screens, then repeat the removal action.
+- **Expected result:** Only provider records that still carry that transaction's import marker are deleted. Missing or unowned records are skipped and remain unchanged. Browser snapshots, credentials, unrelated settings, and curated providers are unchanged. The recovery record reports deleted/skipped counts and verification, and repeating removal reports an idempotent result with no further deletion.
+- **Actual result:** ____________________
+- **Status:** NOT RUN
+- **Notes:** ____________________
+
+## UAT-20 — Import with a stale invalid recovery journal
+
+- **Preconditions:** The active recovery journal contains an invalid or malformed record from an earlier interrupted import.
+- **Steps:**
+  1. Attempt a workspace import from a known-good backup file.
+  2. Confirm the import preview and complete the import.
+  3. Inspect the recovery journal keys and the recovery panel afterward.
+- **Expected result:** The import proceeds to the provider-import endpoint and completes. The invalid journal is preserved under a quarantine key, a fresh valid journal is written, and no destructive recovery action is taken on the quarantined record.
 - **Actual result:** ____________________
 - **Status:** NOT RUN
 - **Notes:** ____________________

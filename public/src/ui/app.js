@@ -49,7 +49,7 @@ import { executeWorkspaceImport } from '../core/workspaceRestore.js';
 import { createRunJournal } from '../core/importRecovery.js';
 import {
   BACKEND_ROLLBACK_LIMITATION, dismissRecoveryRecord, inspectRecovery,
-  retryWorkspaceRecovery, rollbackWorkspaceTransaction,
+  removeImportedWorkspace, retryWorkspaceRecovery, rollbackWorkspaceTransaction,
 } from '../core/workspaceRecovery.js';
 
 // Project a client's fallback plan into the shape renderTopology expects.
@@ -3303,6 +3303,8 @@ function recoveryBadge(status) {
 function recoveryTransactionCard(view) {
   const actions = view.actions || {};
   const changed = view.changedCategories.length ? view.changedCategories.join(', ') : 'None identified';
+  const removed = view.backend?.outcome || {};
+  const removalSummary = `${removed.customProviders || 0} custom · ${removed.adoptedProviders || 0} adopted · ${removed.skipped || 0} skipped`;
   return `<div class="wr-item" data-txn="${esc(view.transactionId)}">
     <div class="wr-head"><b>${esc(view.transactionId)}</b>${recoveryBadge(view.recoveryStatus)}</div>
     <div class="wr-grid">
@@ -3315,12 +3317,14 @@ function recoveryTransactionCard(view) {
       <span>Profiles <b>${esc(view.profileStatus)}</b></span>
       <span>May have changed <b>${esc(changed)}</b></span>
       <span>Backend <b>${esc(view.backend.status)}</b></span>
+      <span>Backend removal <b>${esc(removalSummary)}</b></span>
     </div>
     <div class="wr-warn">${esc(BACKEND_ROLLBACK_LIMITATION)}</div>
     <div class="profile-acts">
       <button class="btn btn2" onclick="openWorkspaceRecoveryDetails('${esc(view.transactionId)}')">Inspect Details</button>
       <button class="btn btn2" onclick="retryWorkspaceRecoveryUi('${esc(view.transactionId)}')"${actions.retry ? '' : ' disabled'}>Retry Recovery</button>
       <button class="btn btn-danger" onclick="rollbackWorkspaceRecoveryUi('${esc(view.transactionId)}')"${actions.rollback ? '' : ' disabled'}>Roll Back</button>
+      <button class="btn btn2" onclick="removeImportedWorkspaceUi('${esc(view.transactionId)}')"${actions.removeImported ? '' : ' disabled'}>Remove imported workspace</button>
       <button class="btn btn2" onclick="dismissWorkspaceRecoveryUi('${esc(view.transactionId)}')"${actions.dismiss ? '' : ' disabled'}>Dismiss Completed Record</button>
     </div>
   </div>`;
@@ -3362,6 +3366,8 @@ export function openWorkspaceRecoveryDetails(transactionId) {
     ['Provider import', view.providerStatus], ['Gateway', view.gatewayStatus],
     ['Profiles', view.profileStatus], ['Recovery', view.recoveryStatus],
     ['Provider mappings', `${view.providerMappings.customProviders} custom · ${view.providerMappings.adoptedProviders} adopted`],
+    ['Backend status', view.backend.status],
+    ['Backend removal', `${view.backend.outcome.customProviders} custom · ${view.backend.outcome.adoptedProviders} adopted · ${view.backend.outcome.skipped} skipped · verified ${view.backend.outcome.verified ? 'yes' : 'no'}`],
     ['Imported ID evidence', view.providerMappingEntries.length ? view.providerMappingEntries.join(' · ') : 'None recorded'],
     ['Snapshots', `${view.gatewaySnapshotKeys} gateway keys · ${view.profileSnapshotKeys} profile keys`],
     ['May have changed', view.changedCategories.join(', ') || 'None identified'],
@@ -3390,7 +3396,7 @@ export async function retryWorkspaceRecoveryUi(transactionId) {
   if (mayRollBack) {
     const ok = await confirmModal({
       title: 'Retry workspace recovery?',
-      message: 'This may restore recorded browser gateway and profile snapshots. Backend provider records require manual recovery and will not be deleted.',
+      message: 'This may restore recorded browser gateway and profile snapshots. It does not delete backend provider records; use Remove imported workspace separately for that.',
       confirmLabel: 'Retry recovery',
       danger: true,
     });
@@ -3410,7 +3416,7 @@ export async function rollbackWorkspaceRecoveryUi(transactionId) {
   if (!view || !view.actions.rollback) { notify.toast('Rollback is unavailable for this record', 'warning'); return; }
   const ok = await confirmModal({
     title: 'Roll back workspace import?',
-    message: 'This restores only the recorded gateway and profile snapshots. It does not delete provider records, apply profiles, or modify Claude Code configuration. Continue?',
+    message: 'This restores only the recorded gateway and profile snapshots. It does not delete provider records, apply profiles, or modify Claude Code configuration. Use Remove imported workspace separately for backend cleanup. Continue?',
     confirmLabel: 'Roll Back',
     danger: true,
   });
@@ -3420,6 +3426,32 @@ export async function rollbackWorkspaceRecoveryUi(transactionId) {
   });
   if (result.ok) notify.toast('Workspace rollback completed and verified', 'success');
   else notify.toast(`Rollback incomplete: ${(result.errors || []).slice(0, 2).join(', ')}`, 'error');
+  renderWorkspaceRecovery();
+}
+
+export async function removeImportedWorkspaceUi(transactionId) {
+  const report = inspectRecovery({ storage: localStorage });
+  const view = report.transactions.find((item) => item.transactionId === transactionId);
+  if (!view || !view.actions.removeImported) {
+    notify.toast('Backend removal is unavailable for this record', 'warning');
+    return;
+  }
+  const ok = await confirmModal({
+    title: 'Remove imported workspace?',
+    message: 'This permanently deletes backend provider records created by this import that still carry its transaction marker. Missing or unowned records are skipped. Browser snapshots are not restored by this action. Continue?',
+    confirmLabel: 'Remove imported providers',
+    danger: true,
+  });
+  if (!ok) return;
+  const result = await removeImportedWorkspace({
+    transactionId, storage: localStorage, fetchImpl: (...args) => fetch(...args),
+  });
+  if (result.ok) {
+    const removed = (result.deleted?.customProviders || 0) + (result.deleted?.adoptedProviders || 0);
+    notify.toast(result.idempotent ? 'Imported providers were already removed' : `Removed ${removed} imported provider record${removed === 1 ? '' : 's'}`, 'success');
+  } else {
+    notify.toast(`Removal incomplete: ${(result.errors || []).slice(0, 2).join(', ')}`, 'error');
+  }
   renderWorkspaceRecovery();
 }
 
@@ -3479,7 +3511,7 @@ export async function importWorkspaceFile(event) {
         const res = await fetch('/api/provider-import', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ backup, mode: importMode, idMappings }),
+          body: JSON.stringify({ backup, mode: importMode, idMappings, transactionId: recovery?.transactionId }),
         });
         let data;
         try { data = await res.json(); }

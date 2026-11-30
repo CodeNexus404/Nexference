@@ -1,18 +1,21 @@
-// Workspace Recovery (Phase 6) — read-only inspection plus controlled,
-// user-confirmed browser-local rollback. This module never deletes backend
-// provider records: the Phase 4 service does not persist per-transaction
-// ownership, so automatic backend deletion cannot be proven safe.
+// Workspace Recovery (Phase 6) — read-only inspection, controlled browser-local
+// rollback, and an explicit user-confirmed backend removal action. Removal never
+// trusts IDs alone: the backend deletes only records that still carry the
+// transaction marker written by the matching import.
 
 import {
   RECOVERY_JOURNAL_KEY, decodeRecoverySnapshot, isRecoverySnapshotKey,
   isTerminalState, loadRecoveryJournal, makeRecoveryToken, removeRecoveryEntry,
-  updateRecoveryEntry,
+  safeErrorCodes, updateRecoveryEntry,
 } from './importRecovery.js';
 import { restoreLocalStorageValues } from './localStorageSnapshot.js';
 
-export const BACKEND_ROLLBACK_LIMITATION = 'Provider stores have no transaction ownership marker. Phase 6 preserves the recorded ID mappings as manual-recovery evidence and does not delete backend records automatically.';
+export const BACKEND_ROLLBACK_LIMITATION = 'Backend provider records are not deleted automatically by rollback. The explicit Remove imported workspace action deletes only records that still carry this import transaction marker.';
 
 const activeRollbacks = new Set();
+const activeRemovals = new Set();
+const SAFE_PROVIDER_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/;
+const SAFE_TX_RE = /^wr_[a-z0-9]{8,32}$/;
 const PROVIDER_CHANGED_STATUSES = new Set(['importing', 'completed', 'failed']);
 const GATEWAY_CHANGED_STATUSES = new Set(['restoring', 'restored', 'restored-from-snapshot', 'failed']);
 const PROFILE_CHANGED_STATUSES = new Set(['restoring', 'saved', 'saved-from-snapshot', 'failed']);
@@ -78,6 +81,13 @@ export function buildRecoveryView(entry) {
   const stalled = ['rolling-back', 'rollback-required', 'recovery-required', 'failed'].includes(stage);
   const rollbackAllowed = !terminal && hasSnapshot && entry?.recoveryStatus !== 'completed';
   const dismissAllowed = terminal && ['completed', 'rolled-back'].includes(entry?.recoveryStatus);
+  const targetIds = (source) => Object.values(source || {})
+    .filter((id) => typeof id === 'string' && SAFE_PROVIDER_RE.test(id));
+  const customRemovalIds = targetIds(entry?.providerImport?.idMappings?.customProviders);
+  const adoptedRemovalIds = targetIds(entry?.providerImport?.idMappings?.adoptedProviders);
+  const removableCount = customRemovalIds.length + adoptedRemovalIds.length;
+  const removalAllowed = removableCount > 0 && entry?.backend?.status !== 'removed';
+  const backendOutcome = entry?.backend?.outcome || {};
   return {
     transactionId: entry?.transactionId || null,
     startedAt: entry?.createdAt || null,
@@ -103,11 +113,21 @@ export function buildRecoveryView(entry) {
     backend: {
       status: entry?.backend?.status || 'not-attempted',
       automaticDeletionSupported: false,
+      explicitRemovalSupported: removalAllowed,
+      removableCount,
+      outcome: {
+        customProviders: Number(backendOutcome.customProviders) || 0,
+        adoptedProviders: Number(backendOutcome.adoptedProviders) || 0,
+        skipped: Number(backendOutcome.skipped) || 0,
+        failed: Number(backendOutcome.failed) || 0,
+        verified: backendOutcome.verified === true,
+      },
       limitation: BACKEND_ROLLBACK_LIMITATION,
     },
     warnings: [
       'Browser storage and backend provider stores are separate, non-atomic boundaries.',
       BACKEND_ROLLBACK_LIMITATION,
+      ...(removalAllowed ? ['Backend removal is irreversible and requires explicit confirmation.'] : []),
     ],
     errors: uniqueCodes([
       ...(entry?.providerImport?.errorCodes || []),
@@ -121,6 +141,7 @@ export function buildRecoveryView(entry) {
       resume: rollbackAllowed && stalled,
       retry: !terminal,
       dismiss: dismissAllowed,
+      removeImported: removalAllowed,
     },
   };
 }
@@ -317,4 +338,153 @@ export async function dismissRecoveryRecord({
     return removeRecoveryEntry(transactionId, storage);
   });
   return { ...guarded, transactionId };
+}
+
+function removalIdsFromEntry(entry) {
+  const collect = (source) => Object.values(source || {})
+    .filter((id) => typeof id === 'string' && SAFE_PROVIDER_RE.test(id));
+  return {
+    customIds: collect(entry?.providerImport?.idMappings?.customProviders),
+    adoptedIds: collect(entry?.providerImport?.idMappings?.adoptedProviders),
+  };
+}
+
+function safeCount(value) {
+  return Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
+function removalOutcome(payload, targetCount) {
+  const skippedFields = ['customNotFound', 'customNotOwned', 'adoptedNotFound', 'adoptedNotOwned'];
+  const skipped = skippedFields.reduce((total, field) => total + safeCount(payload?.skipped?.[field]), 0);
+  const customProviders = safeCount(payload?.deleted?.customProviders);
+  const adoptedProviders = safeCount(payload?.deleted?.adoptedProviders);
+  const verified = payload?.verification?.customProviders === true
+    && payload?.verification?.adoptedProviders === true;
+  return {
+    customProviders,
+    adoptedProviders,
+    skipped,
+    failed: Math.max(0, targetCount - customProviders - adoptedProviders - skipped),
+    verified,
+  };
+}
+
+function updateBackendEntry(storage, transactionId, mutate) {
+  return updateRecoveryEntry(storage, transactionId, (current) => ({
+    ...current,
+    backend: { ...current.backend, ...mutate(current.backend) },
+  }));
+}
+
+/**
+ * Explicitly remove backend providers created by one import transaction. The
+ * browser only supplies ids recorded in the journal; the backend decides
+ * whether each record is still owned by this transaction.
+ */
+export async function removeImportedWorkspace({
+  transactionId,
+  storage,
+  fetchImpl = globalThis.fetch,
+  navigator: navigatorRef = globalThis.navigator,
+} = {}) {
+  if (typeof transactionId !== 'string' || !SAFE_TX_RE.test(transactionId)) {
+    return { ok: false, errors: ['INVALID_TRANSACTION'] };
+  }
+  if (activeRemovals.has(transactionId)) {
+    return { ok: false, transactionId, errors: ['CONCURRENT_REMOVAL'] };
+  }
+  activeRemovals.add(transactionId);
+  await Promise.resolve();
+  try {
+    const guarded = await withRecoveryLock(transactionId, navigatorRef, async () => {
+      const loaded = loadRecoveryJournal(storage);
+      if (!loaded.ok) return { ok: false, errors: uniqueCodes((loaded.errors || []).map((entry) => entry.code)) };
+      const entry = loaded.entries.find((item) => item.transactionId === transactionId);
+      if (!entry) return { ok: false, errors: ['TRANSACTION_NOT_FOUND'] };
+
+      const recorded = entry.backend?.outcome || {};
+      const recordedOutcome = {
+        customProviders: safeCount(recorded.customProviders),
+        adoptedProviders: safeCount(recorded.adoptedProviders),
+        skipped: safeCount(recorded.skipped),
+        failed: safeCount(recorded.failed),
+        verified: recorded.verified === true,
+      };
+      if (entry.backend?.status === 'removed') {
+        return {
+          ok: true, idempotent: true, status: 'removed', deleted: recordedOutcome,
+          skipped: recordedOutcome.skipped, verification: recordedOutcome.verified, errors: [],
+        };
+      }
+      const view = buildRecoveryView(entry);
+      if (!view.actions.removeImported) return { ok: false, errors: ['REMOVAL_NOT_ALLOWED'] };
+      if (typeof fetchImpl !== 'function') return { ok: false, errors: ['REMOVAL_FETCH_UNAVAILABLE'] };
+
+      const { customIds, adoptedIds } = removalIdsFromEntry(entry);
+      const targetCount = customIds.length + adoptedIds.length;
+      const begin = updateBackendEntry(storage, transactionId, (backend) => ({
+        status: 'removing',
+        errorCodes: uniqueCodes(backend.errorCodes.filter((code) => code !== 'REMOVAL_FAILED')),
+      }));
+      if (!begin.ok) {
+        return { ok: false, errors: uniqueCodes(begin.errors.map((problem) => problem.code)) };
+      }
+
+      const finish = (status, outcome, codes, requestedOk) => {
+        const commit = updateBackendEntry(storage, transactionId, (backend) => ({
+          status,
+          outcome,
+          errorCodes: uniqueCodes([...backend.errorCodes, ...codes]),
+        }));
+        const persisted = loadRecoveryJournal(storage);
+        const persistedEntry = persisted.ok
+          ? persisted.entries.find((item) => item.transactionId === transactionId) : null;
+        const persistedOutcome = persistedEntry?.backend?.outcome || {};
+        const outcomeMatches = ['customProviders', 'adoptedProviders', 'skipped', 'failed']
+          .every((field) => Number(persistedOutcome[field]) === outcome[field])
+          && persistedOutcome.verified === outcome.verified;
+        const persistedOk = persisted.ok && persistedEntry?.backend?.status === status && outcomeMatches;
+        const finalErrors = uniqueCodes([
+          ...codes,
+          ...(commit.ok ? [] : commit.errors.map((problem) => problem.code)),
+          ...(persistedOk ? [] : ['REMOVAL_COMMIT_VERIFICATION_FAILED']),
+        ]);
+        return {
+          ok: requestedOk === true && commit.ok && persistedOk,
+          status,
+          deleted: { customProviders: outcome.customProviders, adoptedProviders: outcome.adoptedProviders },
+          skipped: outcome.skipped,
+          verification: outcome.verified,
+          errors: finalErrors,
+        };
+      };
+
+      let response;
+      let payload;
+      try {
+        response = await fetchImpl('/api/provider-import/rollback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transactionId, customIds, adoptedIds }),
+        });
+        try { payload = await response.json(); }
+        catch { payload = null; }
+      } catch {
+        return finish('failed', removalOutcome(null, targetCount), ['REMOVAL_REQUEST_FAILED'], false);
+      }
+
+      const outcome = removalOutcome(payload, targetCount);
+      const codes = safeErrorCodes(payload?.errors);
+      const requestOk = response?.ok === true && payload?.ok === true;
+      if (!requestOk && !codes.length) codes.push('REMOVAL_REQUEST_FAILED');
+      if (requestOk && !outcome.verified) codes.push('REMOVAL_VERIFICATION_FAILED');
+      const status = requestOk && outcome.verified
+        ? 'removed'
+        : (outcome.customProviders + outcome.adoptedProviders > 0 ? 'partial' : 'failed');
+      return finish(status, outcome, codes, requestOk && outcome.verified);
+    });
+    return { ...guarded, transactionId };
+  } finally {
+    activeRemovals.delete(transactionId);
+  }
 }

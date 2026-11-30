@@ -13,9 +13,10 @@
 
 import { validateWorkspaceBackup } from '../../../public/src/core/workspaceImport.js';
 import { PROVIDERS } from './registry.js';
-import { buildCustomProviderRecord, validateCustomProvider } from './custom/customProviderService.js';
+import { buildCustomProviderRecord, deleteCustomProvider, validateCustomProvider } from './custom/customProviderService.js';
 import { loadCustomProviderState, writeCustomProviderState } from './custom/customProviderStore.js';
 import { loadDynamicProviders, saveDynamicProviders } from './dynamic/dynamicProviderStore.js';
+import { removeDynamicProviderRecord } from './dynamic/dynamicProviderService.js';
 import { validateOutboundUrl } from '../utils/urlPolicy.js';
 
 export const PROVIDER_IMPORT_LIMIT_BYTES = 5 * 1024 * 1024;
@@ -28,9 +29,11 @@ const MAX_DYNAMIC_PROVIDERS = 500;
 const MAX_ID_MAPPINGS = 700;
 const MAX_IMPORT_DEPTH = 16;
 
-const REQUEST_FIELDS = ['backup', 'mode', 'idMappings'];
+const REQUEST_FIELDS = ['backup', 'mode', 'idMappings', 'transactionId'];
+const ROLLBACK_FIELDS = ['transactionId', 'customIds', 'adoptedIds'];
 const MAPPING_FIELDS = ['customProviders', 'adoptedProviders'];
 const SAFE_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/;
+const SAFE_TX_RE = /^wr_[a-z0-9]{6,28}$/;
 const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const DANGEROUS_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
 const SECRET_FIELD_RE = /(api[_-]?key|key|token|secret|password|passwd|credential|authorization|auth|session)/i;
@@ -72,7 +75,7 @@ const CUSTOM_AUTH_FIELDS = ['required', 'type'];
 const CUSTOM_LOGO_FIELDS = ['mode', 'url', 'source', 'status'];
 const CUSTOM_INTEGRATION_RECORD_FIELDS = ['status'];
 const CUSTOM_CONNECTION_FIELDS = ['status', 'lastTestedAt'];
-const CUSTOM_PROVENANCE_RECORD_FIELDS = ['source', 'createdAt', 'updatedAt'];
+const CUSTOM_PROVENANCE_RECORD_FIELDS = ['source', 'createdAt', 'updatedAt', 'importTransactionId'];
 const CUSTOM_MODEL_SUPPORT_FIELDS = ['status', 'count', 'models'];
 const CUSTOM_MODEL_FIELDS = [
   'id', 'name', 'pricing', 'context_length', 'capabilities', 'api',
@@ -89,7 +92,7 @@ const DYNAMIC_SOURCE_FIELDS = ['type', 'name', 'url', 'confidence'];
 const DYNAMIC_CAPABILITY_FIELDS = ['openaiCompatible', 'anthropicCompatible', 'customBaseUrl', 'modelDiscovery'];
 const DYNAMIC_ACCESS_FIELDS = ['type', 'requiresApiKey', 'pricingStatus'];
 const DYNAMIC_INTEGRATION_RECORD_FIELDS = ['level', 'adapterType', 'status', 'baseUrl', 'format'];
-const DYNAMIC_PROVENANCE_FIELDS = ['ecosystemRecordId', 'discoveredAt', 'adoptedVia'];
+const DYNAMIC_PROVENANCE_FIELDS = ['ecosystemRecordId', 'discoveredAt', 'adoptedVia', 'importTransactionId'];
 const DYNAMIC_MODEL_SUPPORT_FIELDS = ['status', 'count', 'lastUpdated', 'models'];
 const DYNAMIC_MODEL_FIELDS = ['modelId', 'id', 'name', 'source', 'accessType', 'availability', 'pricing', 'contextLength'];
 
@@ -205,6 +208,11 @@ function validateRequestShape(request) {
     errors.push(issue('INVALID_MODE', 'Mode must be skip or copy', 'mode'));
   }
 
+  const transactionId = request.transactionId;
+  if (transactionId !== undefined && (typeof transactionId !== 'string' || !SAFE_TX_RE.test(transactionId))) {
+    errors.push(issue('INVALID_TRANSACTION_ID', 'Transaction id is unsupported', 'transactionId'));
+  }
+
   const rawMappings = request.idMappings === undefined ? {} : request.idMappings;
   if (!isPlainObject(rawMappings)) {
     errors.push(issue('INVALID_ID_MAPPING', 'ID mappings must be an object', 'idMappings'));
@@ -257,7 +265,7 @@ function validateRequestShape(request) {
 
   if (!isPlainObject(request.backup)) {
     errors.push(issue('INVALID_STRUCTURE', 'A workspace backup object is required', 'backup'));
-    return { ok: false, errors, warnings: [], mode, mappings, parsed: null };
+    return { ok: false, errors, warnings: [], mode, mappings, transactionId, parsed: null };
   }
 
   const parsed = validateWorkspaceBackup(request.backup);
@@ -278,7 +286,7 @@ function validateRequestShape(request) {
     }
   }
 
-  return { ok: errors.length === 0, errors, warnings, mode, mappings, parsed };
+  return { ok: errors.length === 0, errors, warnings, mode, mappings, transactionId, parsed };
 }
 
 function normalizeCustomState(value) {
@@ -455,7 +463,7 @@ function buildCustomModels(provider, path) {
   });
 }
 
-function buildCustomRecord(provider, targetId, path, warnings) {
+function buildCustomRecord(provider, targetId, path, warnings, transactionId) {
   if (provider.origin && provider.origin !== 'custom') {
     throw new ImportRecordError('INVALID_CATEGORY', 'Custom provider origin is invalid', `${path}.origin`);
   }
@@ -512,6 +520,7 @@ function buildCustomRecord(provider, targetId, path, warnings) {
       source: provenanceSource,
       createdAt: provider.provenance?.createdAt || provider.createdAt || now,
       updatedAt: provider.provenance?.updatedAt || provider.updatedAt || now,
+      ...(transactionId ? { importTransactionId: transactionId } : {}),
     },
     createdAt: provider.createdAt || provider.provenance?.createdAt || now,
     updatedAt: provider.updatedAt || provider.provenance?.updatedAt || now,
@@ -539,7 +548,7 @@ function buildDynamicModels(provider, path) {
   });
 }
 
-function buildDynamicRecord(provider, targetId, path) {
+function buildDynamicRecord(provider, targetId, path, transactionId) {
   if (provider.origin && provider.origin !== 'ecosystem') {
     throw new ImportRecordError('INVALID_CATEGORY', 'Adopted provider origin is invalid', `${path}.origin`);
   }
@@ -633,6 +642,7 @@ function buildDynamicRecord(provider, targetId, path) {
       ecosystemRecordId: provider.provenance?.ecosystemRecordId || ecosystemId,
       discoveredAt: provider.provenance?.discoveredAt || provider.discoveredAt || now,
       adoptedVia,
+      ...(transactionId ? { importTransactionId: transactionId } : {}),
     },
   };
 }
@@ -649,7 +659,7 @@ function generateTargetId(kind, usedIds) {
   throw new ImportFailure('ID_GENERATION_COLLISION', 'Unable to generate a collision-free provider id');
 }
 
-function buildImportPlan(document, mode, mappings, customBefore, dynamicBefore) {
+function buildImportPlan(document, mode, mappings, customBefore, dynamicBefore, transactionId) {
   const customIds = new Set(customBefore.providers.map((p) => p.id).filter(Boolean));
   const dynamicIds = new Set(dynamicBefore.providers.map((p) => p.id).filter(Boolean));
   const curatedIds = new Set(PROVIDERS.map((p) => p.id).filter(Boolean));
@@ -704,8 +714,8 @@ function buildImportPlan(document, mode, mappings, customBefore, dynamicBefore) 
         }
 
         const record = category === 'customProviders'
-          ? buildCustomRecord(provider, targetId, path, warnings)
-          : buildDynamicRecord(provider, targetId, path);
+          ? buildCustomRecord(provider, targetId, path, warnings, transactionId)
+          : buildDynamicRecord(provider, targetId, path, transactionId);
         const finalErrors = [];
         if (category === 'customProviders') validateFinalCustomRecord(record, path, finalErrors);
         else validateFinalDynamicRecord(record, path, finalErrors);
@@ -750,10 +760,12 @@ function categoryResult(plan, category, overrides = {}) {
   };
 }
 
-function successResult(plan, mode, warnings, verification) {
+function successResult(plan, mode, warnings, verification, transactionId) {
   const idMappings = { customProviders: {}, adoptedProviders: {} };
   for (const item of [...plan.custom, ...plan.adopted]) {
     const category = plan.custom.includes(item) ? 'customProviders' : 'adoptedProviders';
+    // Skip mode keeps the original id, but the identity mapping is still the
+    // evidence used by explicit removal for records created by this import.
     idMappings[category][item.originalId] = item.targetId;
   }
   const counts = emptyCounts();
@@ -765,6 +777,7 @@ function successResult(plan, mode, warnings, verification) {
   return {
     ok: true,
     mode,
+    transactionId: transactionId || null,
     imported: counts,
     skipped: { ...plan.skipped },
     failed: { ...plan.failed },
@@ -929,7 +942,7 @@ export async function executeProviderImport(request, options = {}) {
     try {
       const customBefore = normalizeCustomState(await adapters.readCustomState());
       const dynamicBefore = normalizeDynamicState(await adapters.readDynamicState());
-      const plan = buildImportPlan(validation.parsed.document, validation.mode, validation.mappings, customBefore, dynamicBefore);
+      const plan = buildImportPlan(validation.parsed.document, validation.mode, validation.mappings, customBefore, dynamicBefore, validation.transactionId);
       const categories = {
         customProviders: categoryResult(plan, 'customProviders', { status: 'not-attempted', imported: 0 }),
         adoptedProviders: categoryResult(plan, 'adoptedProviders', { status: 'not-attempted', imported: 0 }),
@@ -958,7 +971,7 @@ export async function executeProviderImport(request, options = {}) {
 
       if (!plan.custom.length && !plan.adopted.length) {
         return {
-          ...successResult(plan, validation.mode, validation.warnings, { customProviders: true, adoptedProviders: true }),
+          ...successResult(plan, validation.mode, validation.warnings, { customProviders: true, adoptedProviders: true }, validation.transactionId),
           httpStatus: 200,
         };
       }
@@ -991,7 +1004,7 @@ export async function executeProviderImport(request, options = {}) {
         if (verificationErrors.length) throw new ImportFailure('VERIFICATION_FAILED', 'Persisted provider records did not verify');
 
         return {
-          ...successResult(plan, validation.mode, validation.warnings, verification),
+          ...successResult(plan, validation.mode, validation.warnings, verification, validation.transactionId),
           httpStatus: 200,
         };
       } catch (failure) {
@@ -1042,6 +1055,144 @@ export async function executeProviderImport(request, options = {}) {
   };
 
   return withImportLock(runImport);
+}
+
+/**
+ * Remove only provider records that were created by a specific import
+ * transaction. IDs alone are not sufficient authority: every record must still
+ * carry the transaction marker written by executeProviderImport. Records that
+ * are missing or unmarked are reported as skipped, never deleted.
+ */
+async function rollbackProviderImportUnlocked(request, options = {}) {
+  const errors = [];
+  if (!isPlainObject(request)) {
+    return {
+      ok: false, httpStatus: 400, transactionId: null,
+      deleted: { customProviders: 0, adoptedProviders: 0 },
+      skipped: { customNotFound: 0, customNotOwned: 0, adoptedNotFound: 0, adoptedNotOwned: 0 },
+      errors: [issue('INVALID_REQUEST', 'Request body must be a JSON object')],
+    };
+  }
+  for (const key of Object.keys(request)) {
+    if (!ROLLBACK_FIELDS.includes(key)) errors.push(issue('UNEXPECTED_FIELD', 'Unexpected rollback field', `root.${key}`));
+  }
+  const transactionId = request.transactionId;
+  if (typeof transactionId !== 'string' || !SAFE_TX_RE.test(transactionId)) {
+    errors.push(issue('INVALID_TRANSACTION_ID', 'Transaction id is unsupported', 'transactionId'));
+  }
+
+  const readIds = (value, field) => {
+    if (value === undefined || value === null) return [];
+    if (!Array.isArray(value) || value.length > MAX_ID_MAPPINGS) {
+      errors.push(issue('INVALID_ID_LIST', 'Provider id list is invalid or too large', field));
+      return [];
+    }
+    const out = [];
+    for (const [index, id] of value.entries()) {
+      if (typeof id !== 'string' || !SAFE_REF_RE.test(id)) {
+        errors.push(issue('INVALID_ID', 'Provider id is invalid', `${field}[${index}]`));
+        continue;
+      }
+      if (!out.includes(id)) out.push(id);
+    }
+    return out;
+  };
+  const customIds = readIds(request.customIds, 'customIds');
+  const adoptedIds = readIds(request.adoptedIds, 'adoptedIds');
+
+  const skipped = { customNotFound: 0, customNotOwned: 0, adoptedNotFound: 0, adoptedNotOwned: 0 };
+  const deleted = { customProviders: 0, adoptedProviders: 0 };
+  if (errors.length) {
+    return { ok: false, httpStatus: 400, transactionId, deleted, skipped, errors };
+  }
+
+  const adapters = { ...defaultAdapters, ...(options.adapters || {}) };
+  const deleteCustom = options.deleteCustomProvider || ((id) => deleteCustomProvider(id).success === true);
+  const deleteDynamic = options.deleteDynamicProvider || ((id) => removeDynamicProviderRecord(id) === true);
+
+  try {
+    const customBefore = normalizeCustomState(await adapters.readCustomState());
+    const dynamicBefore = normalizeDynamicState(await adapters.readDynamicState());
+    const customById = new Map(customBefore.providers.map((record) => [record.id, record]));
+    const dynamicById = new Map(dynamicBefore.providers.map((record) => [record.id, record]));
+    const ownedCustom = customIds.filter((id) => {
+      const record = customById.get(id);
+      if (!record) { skipped.customNotFound++; return false; }
+      if (record.provenance?.importTransactionId !== transactionId) { skipped.customNotOwned++; return false; }
+      return true;
+    });
+    const ownedDynamic = adoptedIds.filter((id) => {
+      const record = dynamicById.get(id);
+      if (!record) { skipped.adoptedNotFound++; return false; }
+      if (record.provenance?.importTransactionId !== transactionId) { skipped.adoptedNotOwned++; return false; }
+      return true;
+    });
+
+    // Re-read immediately before deletion so a record changed after the plan
+    // cannot be removed on the strength of a stale ownership check.
+    const customFresh = new Map(normalizeCustomState(await adapters.readCustomState()).providers.map((record) => [record.id, record]));
+    const dynamicFresh = new Map(normalizeDynamicState(await adapters.readDynamicState()).providers.map((record) => [record.id, record]));
+    const stillOwned = (map, id, missingCode, unownedCode) => {
+      const record = map.get(id);
+      if (!record) { skipped[missingCode]++; return false; }
+      if (record.provenance?.importTransactionId !== transactionId) { skipped[unownedCode]++; return false; }
+      return true;
+    };
+
+    const cleanupErrors = [];
+    const attemptedCustom = [];
+    const attemptedDynamic = [];
+    for (const id of ownedCustom) {
+      if (!stillOwned(customFresh, id, 'customNotFound', 'customNotOwned')) continue;
+      attemptedCustom.push(id);
+      try { if (await deleteCustom(id) === true) deleted.customProviders++; else cleanupErrors.push(issue('DELETE_FAILED', 'Custom provider could not be removed', id)); }
+      catch { cleanupErrors.push(issue('DELETE_FAILED', 'Custom provider could not be removed', id)); }
+    }
+    for (const id of ownedDynamic) {
+      if (!stillOwned(dynamicFresh, id, 'adoptedNotFound', 'adoptedNotOwned')) continue;
+      attemptedDynamic.push(id);
+      try { if (await deleteDynamic(id) === true) deleted.adoptedProviders++; else cleanupErrors.push(issue('DELETE_FAILED', 'Adopted provider could not be removed', id)); }
+      catch { cleanupErrors.push(issue('DELETE_FAILED', 'Adopted provider could not be removed', id)); }
+    }
+
+    const customAfter = normalizeCustomState(await adapters.readCustomState());
+    const dynamicAfter = normalizeDynamicState(await adapters.readDynamicState());
+    const remainingCustom = new Set(customAfter.providers.map((record) => record.id));
+    const remainingDynamic = new Set(dynamicAfter.providers.map((record) => record.id));
+    for (const id of attemptedCustom) {
+      if (remainingCustom.has(id) && !cleanupErrors.some((entry) => entry.path === id)) {
+        cleanupErrors.push(issue('VERIFICATION_FAILED', 'Custom provider removal did not verify', id));
+      }
+    }
+    for (const id of attemptedDynamic) {
+      if (remainingDynamic.has(id) && !cleanupErrors.some((entry) => entry.path === id)) {
+        cleanupErrors.push(issue('VERIFICATION_FAILED', 'Adopted provider removal did not verify', id));
+      }
+    }
+
+    const verification = {
+      customProviders: attemptedCustom.every((id) => !remainingCustom.has(id)),
+      adoptedProviders: attemptedDynamic.every((id) => !remainingDynamic.has(id)),
+    };
+    const ok = cleanupErrors.length === 0 && verification.customProviders && verification.adoptedProviders;
+    return {
+      ok, httpStatus: ok ? 200 : 500, transactionId, deleted, skipped,
+      errors: cleanupErrors, warnings: [], verification,
+    };
+  } catch {
+    return {
+      ok: false, httpStatus: 500, transactionId, deleted, skipped,
+      errors: [issue('INTERNAL_ERROR', 'Provider import rollback could not be completed')],
+    };
+  }
+}
+
+/**
+ * Public rollback entry point. Removal is serialized with provider imports so
+ * overlapping operations cannot read the same ownership snapshot.
+ */
+export async function rollbackProviderImport(request, options = {}) {
+  return withImportLock(() => rollbackProviderImportUnlocked(request, options));
 }
 
 export default executeProviderImport;

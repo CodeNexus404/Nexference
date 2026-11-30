@@ -97,13 +97,15 @@ Profile restoration saves valid profiles and skips profiles whose provider refer
 - Size, depth, and record-count limits before and during parsing.
 - No export or import of API keys, proxy tokens, environment secrets, raw Claude settings, runtime state, or execution history.
 - Sanitized backend error codes and responses.
-- Read-only recovery inspection and explicit confirmation for browser-local rollback.
+- Read-only recovery inspection, explicit confirmation for browser-local rollback, and explicit confirmation for backend removal.
 - Browser-local rollback restores only recorded snapshots and does not delete backend provider records.
+- Imports record a transaction marker on created provider records; explicit removal deletes only records that still carry that marker.
+- Invalid recovery journals are preserved under a quarantine key instead of blocking all future imports.
 
 ## Known limitations
 
 - Workspace import is explicitly non-atomic across provider stores, browser gateway settings, and browser profiles.
-- Backend provider records are not automatically deleted during rollback because the backend has no transaction ownership marker. The recovery journal retains mappings as manual-recovery evidence only.
+- Backend provider records are not automatically deleted by rollback. Explicit removal is only available for imports that recorded a transaction marker and ID mappings; older imported records remain manual-recovery evidence only.
 - Profile imports and workspace profile restoration do not apply profiles automatically.
 - Backup schema `1` has no forward compatibility with newer schemas.
 - A workspace file up to 10 MiB can pass browser preview and then fail the server-side provider-import request limit of 5 MiB with `PAYLOAD_TOO_LARGE`.
@@ -113,7 +115,7 @@ Profile restoration saves valid profiles and skips profiles whose provider refer
 - Some provider verification details are reduced to generic `VERIFICATION_FAILED` messages.
 - Missing model references can produce warnings for providers that exist only in the current workspace because those provider models are not always available to the planner.
 - Recovery UI displays raw stable codes for lock-unavailable, lock-busy, and similar conditions rather than a longer plain-language explanation.
-- Corrupted or unsupported recovery records are preserved without destructive action; there is no automatic remediation path in the UI. One invalid journal record makes the recovery panel unavailable, including otherwise valid transactions.
+- Corrupted or unsupported recovery records are preserved under a quarantine key without destructive action; there is no UI path for acting on the quarantined evidence. A valid journal remains usable for new imports and for its valid records.
 - Recovery tokens are journal-consistency guards, not cryptographic authentication secrets.
 
 ## Testing summary

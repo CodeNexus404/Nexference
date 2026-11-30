@@ -8,6 +8,7 @@
 
 import { normalizeGatewayFormat, buildGatewayRestorePlan, executeGatewayRestore } from './gatewayRestore.js';
 import { PROFILES_INDEX_KEY, buildProfileRestorePlan, executeProfileRestore } from './profileRestore.js';
+import { quarantineInvalidRecoveryJournal } from './importRecovery.js';
 
 const SAFE_PROVIDER_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/;
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -353,30 +354,34 @@ export async function executeWorkspaceImport({
     };
   }
 
-  if (recovery && typeof recovery.begin === 'function') {
-    const started = recovery.begin();
+  // A stale or corrupt recovery journal must not block a new import. Preserve
+  // the unusable journal under a quarantine key and retry once; if recovery
+  // still cannot start, continue without it and report the limitation.
+  let activeRecovery = recovery;
+  if (activeRecovery && typeof activeRecovery.begin === 'function') {
+    let started;
+    try { started = activeRecovery.begin(); }
+    catch { started = { ok: false, errors: [{ code: 'RECOVERY_JOURNAL_START_FAILED' }] }; }
     if (started && started.ok === false) {
-      return {
-        ok: false,
-        steps,
-        errors: ['RECOVERY_JOURNAL_START_FAILED', ...recoveryCodes(started)],
-        warnings,
-        categories: { providers: { status: 'not-attempted' }, gateway: { status: 'not-attempted' }, profiles: { status: 'not-attempted' } },
-      };
+      const quarantined = quarantineInvalidRecoveryJournal(rawStorage);
+      if (quarantined.ok) {
+        try { started = activeRecovery.begin(); }
+        catch { started = { ok: false, errors: [{ code: 'RECOVERY_JOURNAL_START_FAILED' }] }; }
+      }
+      if (!started || started.ok !== true) {
+        warnings.push(`Recovery journal unavailable — this import cannot be rolled back (${recoveryCodes(started).slice(0, 3).join(', ') || 'RECOVERY_JOURNAL_START_FAILED'})`);
+        activeRecovery = null;
+      }
     }
   }
 
   steps.push('provider-import');
-  if (recovery && typeof recovery.stage === 'function') {
-    const marked = recovery.stage('providers-importing');
+  if (activeRecovery && typeof activeRecovery.stage === 'function') {
+    const marked = activeRecovery.stage('providers-importing');
     if (marked && marked.ok === false) {
-      return {
-        ok: false,
-        steps,
-        errors: ['RECOVERY_JOURNAL_STAGE_FAILED', ...recoveryCodes(marked)],
-        warnings,
-        categories: { providers: { status: 'not-attempted' }, gateway: { status: 'not-attempted' }, profiles: { status: 'not-attempted' } },
-      };
+      warnings.push('Recovery journal could not record the import — this import cannot be rolled back');
+      noteRecoveryFailure(warnings, marked, 'Recovery journal');
+      activeRecovery = null;
     }
   }
   let providerResult;
@@ -395,13 +400,13 @@ export async function executeWorkspaceImport({
     providerResult = { ok: false, errors: [{ code: 'PROVIDER_IMPORT_REQUEST_FAILED', path: 'request' }] };
   }
   steps.push('provider-import-result');
-  if (recovery && typeof recovery.providerImport === 'function') {
-    const recorded = recovery.providerImport({ result: providerResult });
+  if (activeRecovery && typeof activeRecovery.providerImport === 'function') {
+    const recorded = activeRecovery.providerImport({ result: providerResult });
     if (recorded && recorded.ok === false) noteRecoveryFailure(warnings, recorded, 'Recovery journal');
   }
 
   if (!isPlainObject(providerResult) || providerResult.ok !== true) {
-    if (recovery && typeof recovery.fail === 'function') recovery.fail(['PROVIDER_IMPORT_FAILED']);
+    if (activeRecovery && typeof activeRecovery.fail === 'function') activeRecovery.fail(['PROVIDER_IMPORT_FAILED']);
     return {
       ok: false,
       steps,
@@ -444,12 +449,12 @@ export async function executeWorkspaceImport({
       rawStorage,
       makeProfileId,
       knownProviderIdsAfter,
-      recovery,
+      recovery: activeRecovery,
     },
   });
   steps.push('verify');
-  if (recovery && typeof recovery.finish === 'function') {
-    const finished = recovery.finish({ ok: restored.ok === true, errors: restored.errors });
+  if (activeRecovery && typeof activeRecovery.finish === 'function') {
+    const finished = activeRecovery.finish({ ok: restored.ok === true, errors: restored.errors });
     if (finished && finished.ok === false) noteRecoveryFailure(warnings, finished, 'Recovery journal');
   }
   return {

@@ -128,7 +128,7 @@ After reload, Nexference inspects the journal. It does not automatically roll ba
 4. Select **Inspect Details** to see safe evidence, including mapped provider IDs and the backend limitation note.
 5. Select **Retry Recovery** if the record is still active. Retry may only re-inspect the transaction when no destructive action is needed.
 
-If the journal is corrupted, unsupported, or contains an invalid record, Nexference preserves the evidence and does not offer destructive recovery. In practice, one invalid record makes the recovery journal unavailable for the whole panel.
+If the journal is corrupted, unsupported, or contains an invalid record, Nexference preserves the raw journal under a quarantine key before starting a fresh journal for the next import. The invalid record is not acted on, and a stale record no longer blocks later imports.
 
 ### How to roll back browser-local changes
 
@@ -147,9 +147,16 @@ You may see `Recovery failed` or `Rollback incomplete` with a code such as `RECO
 
 ### Backend provider records
 
-Backend provider records are not automatically deleted during rollback. The backend stores have no per-transaction ownership marker, so Nexference cannot safely know which provider records belong only to the interrupted import.
+Rollback does not automatically delete backend provider records. Imports made from the current version write a `provenance.importTransactionId` marker onto each provider record they create, so there is now a safe way to remove exactly those records.
 
-The recovery details retain provider ID mappings as evidence for manual reconciliation. A browser-local rollback can restore gateway and profile snapshots, but provider records imported into backend stores must be handled manually.
+1. Go to **Settings → Workspace Backup → Review Recovery**.
+2. Select **Remove imported workspace** on the transaction card. If mappings are missing or the records were already removed, the button is unavailable or reports an idempotent result.
+3. Read the confirmation carefully. Removal is irreversible and is separate from browser-local rollback.
+4. Confirm once more.
+
+The backend receives only the provider IDs recorded for that transaction. It deletes a record only when that record still carries the same transaction marker. Missing records, records without that marker, and records owned by a different transaction are reported as skipped and are never deleted. This endpoint requires the same local-only Host/Origin protections as the rest of the API.
+
+The recovery details retain the provider ID mappings and the recorded removal outcome (deleted, skipped, and verification status).
 
 ## F. Security and privacy
 
@@ -210,7 +217,7 @@ Yes. Each custom or adopted provider stores one of exactly three choices—**Fet
 
 ### Can I undo an import?
 
-Only browser-local gateway and profile changes can be rolled back through **Review Recovery**, and only when a valid snapshot exists. Backend provider records are not automatically deleted.
+Browser-local gateway and profile changes can be rolled back through **Review Recovery** when a valid snapshot exists. Backend provider records are not deleted by rollback; use **Remove imported workspace** for an explicit, marker-verified cleanup.
 
 ### What happens if the browser closes during import?
 
@@ -218,4 +225,4 @@ The recovery journal records the interrupted transaction. After reload, Nexferen
 
 ### Are backend provider records automatically deleted during rollback?
 
-No. The backend has no transaction ownership marker. Rollback restores only browser-local snapshots and leaves provider records for manual reconciliation.
+No. Rollback restores only browser-local snapshots. The separate **Remove imported workspace** action removes only backend records that still carry the matching transaction import marker.

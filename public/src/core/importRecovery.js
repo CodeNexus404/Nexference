@@ -5,6 +5,7 @@
 // metadata under one explicit localStorage key.
 
 export const RECOVERY_JOURNAL_KEY = 'nx_workspace_recovery_v1';
+export const INVALID_RECOVERY_KEY_PREFIX = 'nx_workspace_recovery_invalid_v1_';
 export const RECOVERY_SCHEMA_VERSION = 1;
 
 export const RECOVERY_STATES = Object.freeze([
@@ -73,7 +74,8 @@ const TOP_LEVEL_KEYS = new Set([
 ]);
 const PROVIDER_IMPORT_KEYS = new Set(['status', 'outcome', 'idMappings', 'errorCodes', 'note']);
 const RESTORE_KEYS = new Set(['status', 'snapshot', 'outcome', 'errorCodes']);
-const BACKEND_KEYS = new Set(['status', 'errorCodes', 'note']);
+const BACKEND_KEYS = new Set(['status', 'errorCodes', 'note', 'outcome']);
+const BACKEND_OUTCOME_KEYS = new Set(['customProviders', 'adoptedProviders', 'skipped', 'failed', 'verified']);
 const GATEWAY_OUTCOME_KEYS = new Set(['restored', 'skipped', 'invalid', 'verified', 'rollbackStatus']);
 const PROFILE_OUTCOME_KEYS = new Set(['restored', 'skipped', 'invalid', 'verified', 'rollbackStatus']);
 const COUNT_KEYS = new Set(['customProviders', 'adoptedProviders', 'customModels', 'adoptedModels', 'total', 'totalModels', 'skipped', 'failed']);
@@ -81,7 +83,7 @@ const SNAPSHOT_ENTRY_KEYS = new Set(['key', 'present', 'value']);
 const PROVIDER_STATUSES = new Set(['pending', 'not-attempted', 'importing', 'completed', 'failed']);
 const GATEWAY_STATUSES = new Set(['pending', 'not-attempted', 'restoring', 'restored', 'no-op', 'failed', 'restored-from-snapshot']);
 const PROFILE_STATUSES = new Set(['pending', 'not-attempted', 'restoring', 'saved', 'no-op', 'failed', 'saved-from-snapshot']);
-const BACKEND_STATUSES = new Set(['pending', 'not-attempted', 'manual-required']);
+const BACKEND_STATUSES = new Set(['pending', 'not-attempted', 'manual-required', 'removing', 'removed', 'partial', 'failed']);
 const RECOVERY_STATUSES = new Set(['none', 'recovery-required', 'rolling-back', 'rolled-back', 'failed', 'completed']);
 const ROLLBACK_STATUSES = new Set(['pending', 'restored', 'failed', 'missing-snapshot', 'not-attempted']);
 
@@ -163,6 +165,24 @@ function readCounts(raw, path, errors) {
   const out = {};
   for (const [key, value] of Object.entries(raw)) out[key] = readCount(value, `${path}.${key}`, errors);
   return out;
+}
+
+function defaultBackendOutcome() {
+  return { customProviders: 0, adoptedProviders: 0, skipped: 0, failed: 0, verified: false };
+}
+
+function readBackendOutcome(raw, path, errors) {
+  // Older journals predate this field. Treat a missing outcome as neutral
+  // evidence rather than invalidating otherwise valid recovery records.
+  if (raw === undefined) return defaultBackendOutcome();
+  if (!expectKeys(raw, BACKEND_OUTCOME_KEYS, path, errors)) return defaultBackendOutcome();
+  return {
+    customProviders: readCount(raw.customProviders, `${path}.customProviders`, errors),
+    adoptedProviders: readCount(raw.adoptedProviders, `${path}.adoptedProviders`, errors),
+    skipped: readCount(raw.skipped, `${path}.skipped`, errors),
+    failed: readCount(raw.failed, `${path}.failed`, errors),
+    verified: readBoolean(raw.verified, `${path}.verified`, errors),
+  };
 }
 
 export function safeErrorCodes(values) {
@@ -322,6 +342,7 @@ export function validateRecoveryEntry(raw) {
   const backendStatus = readEnum(raw.backend.status, BACKEND_STATUSES, 'entry.backend.status', errors);
   const backendCodes = readErrorCodes(raw.backend.errorCodes, 'entry.backend.errorCodes', errors);
   const backendNote = readText(raw.backend.note, 'entry.backend.note', errors, { required: false, max: 400 });
+  const backendOutcome = readBackendOutcome(raw.backend.outcome, 'entry.backend.outcome', errors);
 
   if (errors.length) return { ok: false, errors: errors.map(({ code, path }) => ({ code, path })), entry: null };
 
@@ -351,7 +372,7 @@ export function validateRecoveryEntry(raw) {
       outcome: profiles.outcome,
       errorCodes: profiles.errorCodes,
     },
-    backend: { status: backendStatus, errorCodes: backendCodes },
+    backend: { status: backendStatus, errorCodes: backendCodes, outcome: backendOutcome },
     recoveryStatus,
   };
   if (providerNote !== undefined) entry.providerImport.note = providerNote;
@@ -428,6 +449,59 @@ export function saveRecoveryJournal(entries, storage) {
   return { ok: true, errors: [], entries: clean };
 }
 
+/**
+ * Preserve an unusable journal under a separate key and clear the active key so
+ * a new import can start with a valid journal. This never discards the raw
+ * value: it is copied first and the active journal is removed only after the
+ * copy has been written back and verified. Valid journals are left untouched.
+ */
+export function quarantineInvalidRecoveryJournal(storage, { now = Date.now() } = {}) {
+  if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function' || typeof storage.removeItem !== 'function') {
+    return { ok: false, errors: [{ code: 'JOURNAL_STORAGE_UNAVAILABLE', path: 'journal' }] };
+  }
+  let raw;
+  try { raw = storage.getItem(RECOVERY_JOURNAL_KEY); }
+  catch { return { ok: false, errors: [{ code: 'JOURNAL_READ_FAILED', path: 'journal' }] }; }
+  if (raw === null || raw === undefined) return { ok: false, errors: [{ code: 'JOURNAL_ABSENT', path: 'journal' }] };
+  if (typeof raw !== 'string') return { ok: false, errors: [{ code: 'INVALID_JOURNAL', path: 'journal' }] };
+
+  const validated = validateRecoveryJournal(raw);
+  if (validated.ok) return { ok: false, errors: [{ code: 'JOURNAL_VALID', path: 'journal' }] };
+  // An oversized value cannot be preserved inside the bounded quarantine keys.
+  if (validated.errors.some((error) => error.code === 'JOURNAL_TOO_LARGE')) {
+    return { ok: false, errors: validated.errors };
+  }
+  if (byteLength(raw) > RECOVERY_LIMITS.journalBytes) {
+    return { ok: false, errors: [{ code: 'JOURNAL_TOO_LARGE', path: 'journal' }] };
+  }
+
+  let quarantineKey;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const stamp = (Number(now) || Date.now()).toString(36);
+    const suffix = attempt ? `-${attempt}` : '';
+    const candidate = `${INVALID_RECOVERY_KEY_PREFIX}${stamp}${suffix}`.slice(0, 80);
+    try {
+      if (storage.getItem(candidate) === null) { quarantineKey = candidate; break; }
+    } catch { return { ok: false, errors: [{ code: 'JOURNAL_READ_FAILED', path: 'journal.quarantine' }] }; }
+  }
+  if (!quarantineKey) return { ok: false, errors: [{ code: 'QUARANTINE_KEY_COLLISION', path: 'journal.quarantine' }] };
+
+  try {
+    storage.setItem(quarantineKey, raw);
+    if (storage.getItem(quarantineKey) !== raw) {
+      return { ok: false, errors: [{ code: 'JOURNAL_QUARANTINE_VERIFICATION_FAILED', path: 'journal.quarantine' }] };
+    }
+    storage.removeItem(RECOVERY_JOURNAL_KEY);
+    if (storage.getItem(RECOVERY_JOURNAL_KEY) !== null) {
+      return { ok: false, errors: [{ code: 'JOURNAL_QUARANTINE_CLEAR_FAILED', path: 'journal' }] };
+    }
+  } catch {
+    return { ok: false, errors: [{ code: 'JOURNAL_QUARANTINE_WRITE_FAILED', path: 'journal.quarantine' }] };
+  }
+
+  return { ok: true, quarantineKey, errors: validated.errors.slice(0, 10) };
+}
+
 export function makeTransactionId(now = Date.now(), random = Math.random()) {
   const stamp = now.toString(36);
   const noise = Math.floor(random * 0xffffffff).toString(36).padStart(7, '0').slice(0, 12);
@@ -485,7 +559,8 @@ export function createRecoveryEntry({ mode = 'skip', transactionId = makeTransac
     backend: {
       status: 'not-attempted',
       errorCodes: [],
-      note: 'No automatic backend deletion is supported without transaction ownership markers',
+      note: 'Explicit removal requires matching transaction markers on every provider record',
+      outcome: defaultBackendOutcome(),
     },
     recoveryStatus: 'none',
   };

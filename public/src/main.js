@@ -170,6 +170,7 @@ const GLOBALS = {
   openWorkspaceRecoveryDetails: UI.openWorkspaceRecoveryDetails,
   retryWorkspaceRecoveryUi: UI.retryWorkspaceRecoveryUi,
   rollbackWorkspaceRecoveryUi: UI.rollbackWorkspaceRecoveryUi,
+  removeImportedWorkspaceUi: UI.removeImportedWorkspaceUi,
   dismissWorkspaceRecoveryUi: UI.dismissWorkspaceRecoveryUi,
   saveCurrentAsProfileFromCfg: UI.saveCurrentAsProfileFromCfg,
   setCfgTab: UI.setCfgTab,
