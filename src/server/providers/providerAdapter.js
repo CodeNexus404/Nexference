@@ -1,4 +1,5 @@
 import { norm } from '../utils/index.js';
+import { safeFetch } from '../utils/urlPolicy.js';
 import { fetchModelsForProvider } from './modelService.js';
 
 // Every upstream probe needs a hard deadline. Without one, a blackholed host
@@ -132,7 +133,7 @@ class OpenAIProviderAdapter extends ProviderAdapter {
         max_tokens: 10,
         messages: [{ role: 'user', content: 'hi' }],
       });
-      const response = await fetch(endpoint, { method: 'POST', headers, body, signal: probeSignal() });
+      const response = await safeFetch(endpoint, { method: 'POST', headers, body, signal: probeSignal() });
       const data = await response.text();
       return { status: response.status, body: data };
     }
@@ -152,7 +153,7 @@ class OpenAIProviderAdapter extends ProviderAdapter {
       max_tokens: parameters.maxTokens,
       top_p: parameters.topP,
     });
-    const res = await fetch(endpoint, { method: 'POST', headers, body, signal });
+    const res = await safeFetch(endpoint, { method: 'POST', headers, body, signal });
     if (!res.ok) {
       const t = await res.text().catch(() => '');
       throw new Error(`Provider returned ${res.status}: ${t.slice(0, 300)}`);
@@ -173,7 +174,7 @@ class GeminiProviderAdapter extends ProviderAdapter {
     const endpoint = `${base}models/${model || 'gemini-2.0-flash'}:generateContent?key=${encodeURIComponent(key)}`;
     const headers = { 'Content-Type': 'application/json' };
     const body = JSON.stringify({ contents: [{ parts: [{ text: 'hi' }] }] });
-    const response = await fetch(endpoint, { method: "POST", headers, body, signal: probeSignal() });
+    const response = await safeFetch(endpoint, { method: "POST", headers, body, signal: probeSignal() });
     const data = await response.text();
     return { status: response.status, body: data };
   }
@@ -183,7 +184,7 @@ class GeminiProviderAdapter extends ProviderAdapter {
     const endpoint = `${base}models/${model}:${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}?key=${encodeURIComponent(key)}`;
     const contents = messages.map((m) => ({ role: m.role === 'assistant' ? 'model' : m.role, parts: [{ text: m.content }] }));
     const body = JSON.stringify({ contents, systemInstruction: systemPrompt ? { parts: [{ text: systemPrompt }] } : undefined });
-    const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal });
+    const res = await safeFetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal });
     if (!res.ok) {
       const t = await res.text().catch(() => '');
       throw new Error(`Provider returned ${res.status}: ${t.slice(0, 300)}`);
@@ -218,7 +219,7 @@ class AnthropicProviderAdapter extends ProviderAdapter {
       max_tokens: 10,
       messages: [{ role: 'user', content: 'hi' }],
     });
-    const response = await fetch(endpoint, { method: "POST", headers, body, signal: probeSignal() });
+    const response = await safeFetch(endpoint, { method: "POST", headers, body, signal: probeSignal() });
     const data = await response.text();
     return { status: response.status, body: data };
   }
@@ -236,7 +237,7 @@ class AnthropicProviderAdapter extends ProviderAdapter {
       messages,
       stream: !!stream,
     });
-    const res = await fetch(endpoint, { method: 'POST', headers, body, signal });
+    const res = await safeFetch(endpoint, { method: 'POST', headers, body, signal });
     if (!res.ok) {
       const t = await res.text().catch(() => '');
       throw new Error(`Provider returned ${res.status}: ${t.slice(0, 300)}`);

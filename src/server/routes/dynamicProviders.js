@@ -93,15 +93,17 @@ export function registerDynamicProviderRoutes(app) {
   // Refresh models — re-import the ecosystem discovery list, then return the
   // normalized result. The transient `key` is accepted for API parity with the
   // custom-provider endpoint but is never read or stored (discovery imports only).
-  router.get('/dynamic-providers/:id/fetch-models', async (req, res) => {
+  const fetchModelsHandler = async (req, res) => {
     const p = getDynamicProvider(req.params.id);
     if (!p || p.status === 'removed') return res.status(404).json({ error: 'Unknown dynamic provider' });
     try {
       const imported = await discoverDynamicModels(p.id);
       const models = toModelList(getDynamicProvider(p.id));
       res.json({ ok: true, count: models.length, models, source: imported.source || 'ecosystem', imported: imported.imported || 0 });
-    } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
-  });
+    } catch { res.status(500).json({ error: 'Model list could not be loaded.' }); }
+  };
+  router.get('/dynamic-providers/:id/fetch-models', fetchModelsHandler);
+  router.post('/dynamic-providers/:id/fetch-models', fetchModelsHandler);
 
   // Edit an adopted provider (name/website/description/baseUrl/format) — the
   // dynamic counterpart of PATCH /api/custom-providers/:id.

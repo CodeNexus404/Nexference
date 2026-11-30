@@ -33,6 +33,15 @@ const SAFE_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:\/ @()\[\]-]{0,199}$/;
 const SAFE_PROFILE_ID_RE = /^p_[A-Za-z0-9_-]{1,64}$/;
 const CONTROL_OR_MARKUP_RE = /[\u0000-\u001F<>\\]/;
 const EXECUTABLE_SCHEME_RE = /^(javascript|data|file|blob):/i;
+// Safe image data URLs are accepted only in a provider's logo.url field.
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:svg\+xml|png|x-icon|ico|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
+const MAX_LOGO_URL = 700000;
+const LOGO_MODES = new Set(['website', 'file', 'initials']);
+const LOGO_MODE_ALIASES = {
+  website: 'website', url: 'website', favicon: 'website', 'fetch-from-url': 'website',
+  file: 'file', upload: 'file', 'upload-file': 'file',
+  initials: 'initials', generated: 'initials', auto: 'initials',
+};
 const BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/i;
 const PROXY_TOKEN_RE = /\b(?:proxy[_-]?token|proxy[_-]?authorization|auth[_-]?token|access[_-]?token|refresh[_-]?token)\b\s*[:=]\s*[^\s,;]+/i;
 const CREDENTIAL_VALUE_RE = /\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{8,}|tr_[A-Za-z0-9_-]{8,}|github_pat_[A-Za-z0-9_]{8,}|ghp_[A-Za-z0-9]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|npm_[A-Za-z0-9]{8,}|AIza[A-Za-z0-9_-]{8,})\b/;
@@ -45,15 +54,16 @@ const WORKSPACE_FIELDS = ['customProviders', 'adoptedProviders', 'gateway', 'pro
 const SECURITY_FIELDS = ['sensitiveDataIncluded', 'note'];
 const SUMMARY_FIELDS = ['customProviders', 'adoptedProviders', 'customModels', 'adoptedModels', 'gatewaySettings', 'profiles', 'excludedRecords', 'exclusions'];
 const CUSTOM_PROVIDER_FIELDS = [
-  'id', 'name', 'origin', 'registryType', 'sub', 'website', 'baseUrl', 'description', 'format',
+  'id', 'name', 'origin', 'registryType', 'sub', 'website', 'baseUrl', 'logo', 'description', 'format',
   'lifecycle', 'status', 'integration', 'connection', 'modelSupportStatus', 'provenance',
   'createdAt', 'updatedAt', 'hasCustomUrl', 'claudeCode', 'models', 'modelCount',
 ];
 const ADOPTED_PROVIDER_FIELDS = [
   'id', 'name', 'slug', 'origin', 'ecosystemId', 'status', 'lifecycle', 'adoptedAt', 'updatedAt',
-  'discoveredAt', 'website', 'documentationUrl', 'source', 'capabilities', 'access', 'integration',
+  'discoveredAt', 'website', 'documentationUrl', 'logo', 'source', 'capabilities', 'access', 'integration',
   'compatibilityNote', 'provenance', 'models', 'modelCount',
 ];
+const LOGO_FIELDS = ['mode', 'url', 'source', 'status'];
 const MODEL_FIELDS = ['id', 'name', 'source', 'api', 'accessType', 'availability', 'contextLength', 'pricing'];
 const CUSTOM_MODEL_FIELDS = [...MODEL_FIELDS, 'supportsToolCalling', 'supportsImageGeneration'];
 const PRICING_FIELDS = ['input', 'output'];
@@ -129,6 +139,12 @@ function credentialBearingUrl(value) {
   }
 }
 
+function isSafeLogoDataUrl(value) {
+  return typeof value === 'string'
+    && value.length <= MAX_LOGO_URL
+    && SAFE_DATA_IMAGE_RE.test(value);
+}
+
 // Walk the entire untrusted document before allowlist validation. This catches
 // hostile content even if a future allowlist accidentally exposes a new field.
 function scanDocument(value, errors, path = 'root', depth = 1) {
@@ -141,7 +157,8 @@ function scanDocument(value, errors, path = 'root', depth = 1) {
       addIssue(errors, 'SECRET_FIELD_DETECTED', 'Credential-shaped value detected', path);
     }
     if (EXECUTABLE_SCHEME_RE.test(value)) {
-      addIssue(errors, 'UNSAFE_URL', 'Executable or non-network URL detected', path);
+      const portableLogoData = path.endsWith('.logo.url') && isSafeLogoDataUrl(value);
+      if (!portableLogoData) addIssue(errors, 'UNSAFE_URL', 'Executable or non-network URL detected', path);
     }
     if (credentialBearingUrl(value)) {
       addIssue(errors, 'UNSAFE_URL', 'Credential-bearing URL detected', path);
@@ -266,6 +283,58 @@ function readUrl(value, path, errors, { required = false } = {}) {
     }
   }
   return url.href;
+}
+
+function readLogoUrl(value, path, errors) {
+  // Safe image data URLs are the only non-network values allowed in a backup,
+  // and only here so an uploaded provider logo survives a workspace import.
+  if (isSafeLogoDataUrl(value)) return value;
+  return readUrl(value, path, errors);
+}
+
+function validateLogo(raw, path, errors) {
+  const fallback = { mode: 'website', url: null, source: 'website', status: 'none' };
+  if (raw === undefined || raw === null) return fallback;
+  if (typeof raw === 'string') {
+    const url = readLogoUrl(raw, `${path}.url`, errors);
+    return { mode: 'website', url: url || null, source: 'website', status: url ? 'resolved' : 'none' };
+  }
+  if (!isPlainObject(raw)) {
+    addIssue(errors, 'INVALID_STRUCTURE', 'Logo setting must be an object', path);
+    return fallback;
+  }
+  checkKeys(raw, LOGO_FIELDS, path, errors);
+
+  const hasExplicitMode = raw.mode !== undefined && raw.mode !== null && raw.mode !== '';
+  let mode = 'website';
+  if (hasExplicitMode) {
+    const value = readText(raw.mode, `${path}.mode`, errors, {
+      max: 40,
+      required: true,
+      code: 'INVALID_LOGO_SETTING',
+      message: 'Logo setting is unsupported',
+    });
+    const normalized = value ? LOGO_MODE_ALIASES[value.toLowerCase()] : null;
+    if (!normalized || !LOGO_MODES.has(normalized)) {
+      addIssue(errors, 'INVALID_LOGO_SETTING', 'Logo setting is unsupported', `${path}.mode`);
+      mode = 'website';
+    } else {
+      mode = normalized;
+    }
+  }
+
+  const url = readLogoUrl(raw.url, `${path}.url`, errors);
+  const explicitSource = readText(raw.source, `${path}.source`, errors, { max: 40 });
+  const portableSource = explicitSource && !['keep', 'current'].includes(explicitSource.toLowerCase()) ? explicitSource : null;
+  const source = portableSource || (mode === 'file' ? 'upload' : mode === 'initials' ? 'generated' : 'website');
+  if (!hasExplicitMode) {
+    const sourceLower = source.toLowerCase();
+    if (sourceLower === 'upload') mode = 'file';
+    else if (sourceLower === 'generated' || sourceLower === 'fallback') mode = 'initials';
+  }
+  const explicitStatus = readText(raw.status, `${path}.status`, errors, { max: 40 });
+  const status = explicitStatus || (url ? 'resolved' : mode === 'initials' ? 'available' : 'none');
+  return { mode, url: url || null, source, status };
 }
 
 function readRef(value, path, errors, { model = false, required = false, code } = {}) {
@@ -420,6 +489,7 @@ function validateCustomProvider(raw, index, errors, warnings, stats) {
     const value = readUrl(raw[field], `${path}.${field}`, errors);
     if (value) out[field] = value;
   }
+  out.logo = validateLogo(raw.logo, `${path}.logo`, errors);
   const provenance = validateNested(raw.provenance, `${path}.provenance`, CUSTOM_PROVENANCE_FIELDS, {
     source: textReader(80),
     createdAt: timestampReader(),
@@ -477,6 +547,7 @@ function validateAdoptedProvider(raw, index, errors, warnings, stats) {
     const value = readUrl(raw[field], `${path}.${field}`, errors);
     if (value) out[field] = value;
   }
+  out.logo = validateLogo(raw.logo, `${path}.logo`, errors);
   const source = validateNested(raw.source, `${path}.source`, ADOPTED_SOURCE_FIELDS, {
     type: textReader(80), name: textReader(120), url: urlReader(), confidence: textReader(60),
   }, errors);
@@ -523,8 +594,11 @@ function validateGateway(raw, errors, stats) {
   let customFormat = null;
   if (raw.customFormat !== undefined && raw.customFormat !== null && raw.customFormat !== '') {
     const value = readText(raw.customFormat, `${path}.customFormat`, errors, { max: 40 });
-    if (value && ['openai', 'anthropic'].includes(value.toLowerCase())) customFormat = value.toLowerCase();
-    else if (value) addIssue(errors, 'INVALID_STRUCTURE', 'Gateway format is unsupported', `${path}.customFormat`);
+    if (value) {
+      const format = value.toLowerCase() === 'openai-compatible' ? 'openai' : value.toLowerCase();
+      if (['openai', 'anthropic'].includes(format)) customFormat = format;
+      else addIssue(errors, 'INVALID_STRUCTURE', 'Gateway format is unsupported', `${path}.customFormat`);
+    }
   }
   const rawProviders = readArray(raw.providers, `${path}.providers`, errors, MAX_GATEWAY_PROVIDERS);
   const providers = [];

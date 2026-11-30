@@ -12,7 +12,7 @@ import { levelBadge, compatNoteList, connectionLabel } from '../compatibility/ui
 import { checkClientProvider } from '../compatibility/clientProviderCompatibility.js';
 import { checkClientRuntime } from '../compatibility/clientRuntimeCompatibility.js';
 import { RUNTIMES, getRuntime } from '../runtimes/registry.js';
-import { esc, norm, maskKey, highlightJSON, logoHtml, clientLogoHtml, attributeEscape } from '../components/util.js';
+import { esc, norm, maskKey, highlightJSON, logoHtml, clientLogoHtml, attributeEscape, jsString } from '../components/util.js';
 import { createGatewayCard } from '../components/gatewayCard.js';
 import { adoptedToCustomShape } from '../providers/adoptedProvider.js';
 import { customProviderCard, initCustomProviderActions, openAddCustomProviderWizard, refreshDynamicIndex } from './customProvider.js';
@@ -237,7 +237,15 @@ export async function refreshAllModels() {
 }
 
 export function replaceCard(providerId) {
-  const old = document.querySelector(`.card[data-id="${providerId}"], .cp-card[data-id="${providerId}"], .custom-provider-card[data-id="${providerId}"]`);
+  // createGatewayCard() emits legacy `.card` markup. Never replace a live
+  // `.cp-card` with it; patch the current card in place instead so filters,
+  // delegated handlers, and the provider-card structure stay intact.
+  const current = document.querySelector(`#cpGrid .provider-card.cp-card[data-id="${providerId}"]`);
+  if (current) {
+    patchCloudCard(providerId);
+    return;
+  }
+  const old = document.querySelector(`.card[data-id="${providerId}"], .custom-provider-card[data-id="${providerId}"]`);
   if (!old) return;
   let provider = getProvider(providerId);
   if (!provider && providerId.startsWith('cst:')) {
@@ -303,8 +311,10 @@ export async function fetchCustomProviderModelsSilent(providerId) {
   workspace._fetching.add(providerId);
   try {
     const key = Storage.getKey(providerId) || '';
-    const qs = key ? `?key=${encodeURIComponent(key)}` : '';
-    const result = await fetch(`/api/custom-providers/${encodeURIComponent(providerId)}/fetch-models${qs}`).then(r => r.json()).catch(() => ({ ok: false, models: [] }));
+    const result = await fetch(`/api/custom-providers/${encodeURIComponent(providerId)}/fetch-models`, {
+      method: 'POST',
+      headers: key ? { 'x-nexference-key': key } : {},
+    }).then(r => r.json()).catch(() => ({ ok: false, models: [] }));
     if (result?.ok && result.models?.length) {
       const fetchedModels = result.models.map(m => ({ ...m, source: 'fetched' }));
       workspace.liveModels[providerId] = {
@@ -390,9 +400,11 @@ export async function testConnection(providerId, baseUrl) {
   };
 
   try {
-    const qs = new URLSearchParams({ url: urlToTest, key: apiKey || '', format });
-    if (model) qs.set('model', model);
-    const res = await fetch(`/api/test?${qs.toString()}`);
+    const res = await fetch('/api/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: urlToTest, key: apiKey || '', format, ...(model ? { model } : {}) }),
+    });
     const result = await res.json();
 
     if (result.status && result.status >= 200 && result.status < 300) {
@@ -612,7 +624,10 @@ export function setFmt(val) {
 }
 
 export function setCustomUrl(val) {
-  workspace.customUrl = val;
+  const url = String(val || '').trim();
+  workspace.customUrl = url;
+  if (url) Storage.setBaseUrl('custom', url);
+  else Storage.removeBaseUrl('custom');
 }
 
 export function setCustomModel(val) {
@@ -1872,6 +1887,9 @@ function activityIcon(kind) {
 
 function relTime(iso) {
   const s = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+  // Match the custom/adopted card renderer: freshly refreshed cards read
+  // "just now" instead of a jarring "0s ago".
+  if (s < 10) return 'just now';
   if (s < 60) return `${s}s ago`;
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
@@ -3668,9 +3686,8 @@ function patchCloudCard(providerId) {
   const srcBadge = intel
     ? `<span class="badge pi-src">${intel.source.type === 'official-api' ? 'verified' : 'curated'}</span>`
     : (resolved ? '<span class="badge pi-src">ecosystem</span>' : '');
-  const lastChecked = intel?.source?.lastCheckedAt
-    ? relTime(intel.source.lastCheckedAt)
-    : (updatedAt ? relTime(updatedAt) : 'not checked');
+  const checkedIso = Storage.latestProviderRefreshAt(providerId, intel?.source?.lastCheckedAt || updatedAt);
+  const lastChecked = checkedIso ? relTime(checkedIso) : 'not checked';
   const changeN = workspace.providerChangeCounts[providerId] || 0;
   const changeBadge = changeN ? `<span class="badge pi-change" title="Recent discovery changes">${changeN} change${changeN > 1 ? 's' : ''}</span>` : '';
   const statusText = intel
@@ -3719,6 +3736,15 @@ export async function refreshProviderIntelligence(providerId) {
       body: JSON.stringify(providerId ? { providerId } : {}),
     });
     const data = await res.json();
+    // Persist the successful check so the card keeps showing the right "ago"
+    // value after a server restart, even if this is the only browser that ran it.
+    const stampedAt = new Date().toISOString();
+    for (const rec of (data?.providers || [])) {
+      Storage.setProviderRefreshedAt(rec.id, rec.source?.lastCheckedAt || stampedAt);
+    }
+    if (providerId && !(data?.providers || []).some((rec) => rec.id === providerId)) {
+      Storage.setProviderRefreshedAt(providerId, stampedAt);
+    }
     await fetchProviderIntel();
     const page = document.body.dataset.page;
     if (page === 'cloud-providers') {
@@ -3996,6 +4022,10 @@ export function renderCloudProviders({ registryFilter: initialRegFilter } = {}) 
         if (window.openCustomProvider) window.openCustomProvider(id);
         return;
       }
+      if (id.startsWith('ecosys:') || card.classList.contains('eco-cp-card')) {
+        if (window.openEcosystemProvider) window.openEcosystemProvider(id);
+        return;
+      }
       openProviderConfig(id);
     });
     grid.addEventListener('keydown', (e) => {
@@ -4018,6 +4048,10 @@ export function renderCloudProviders({ registryFilter: initialRegFilter } = {}) 
       }
       if (card.dataset.origin === 'custom' || id.startsWith('cst:')) {
         if (window.openCustomProvider) window.openCustomProvider(id);
+        return;
+      }
+      if (id.startsWith('ecosys:') || card.classList.contains('eco-cp-card')) {
+        if (window.openEcosystemProvider) window.openEcosystemProvider(id);
         return;
       }
       openProviderConfig(id);
@@ -4226,6 +4260,15 @@ export function renderCloudProviders({ registryFilter: initialRegFilter } = {}) 
         // 5) Re-sync client-side cache + intelligence, then re-render all cards
         await fetchProviderIntel();
         await fetchCachedModels().catch(() => {});
+        // Persist one stamp for every card touched by this global refresh so
+        // each card keeps its own correct "· checked" time after a restart.
+        const refreshedAt = new Date().toISOString();
+        const refreshedIds = new Set([
+          ...PROVIDERS.filter(p => p.id !== 'anthropic').map(p => p.id),
+          ...(customProviders || []).filter(p => p.lifecycle === 'active').map(p => p.id),
+          ...(workspace.dynamicProviders || []).filter(d => d?.status === 'active').map(d => d.id),
+        ]);
+        for (const id of refreshedIds) Storage.setProviderRefreshedAt(id, refreshedAt);
         const counts = [curatedTotal, customTotal, adoptedTotal].filter(n => n > 0).join(' + ');
         notify.toast(`Refreshed every provider (${counts ? counts + ' models' : 'no live models found'})`, 'success');
         drawGrid();
@@ -4322,7 +4365,8 @@ export function renderCloudProviders({ registryFilter: initialRegFilter } = {}) 
       const totalModels = intel?.models?.total ?? total;
       const freeModelsN = intel?.models?.free ?? free;
       const srcBadge = intel ? `<span class="badge pi-src">${intel.source.type === 'official-api' ? 'verified' : 'curated'}</span>` : '';
-      const lastChecked = intel?.source?.lastCheckedAt ? relTime(intel.source.lastCheckedAt) : 'not checked';
+      const checkedIso = Storage.latestProviderRefreshAt(p.id, intel?.source?.lastCheckedAt);
+      const lastChecked = checkedIso ? relTime(checkedIso) : 'not checked';
       const applied = workspace.appliedProviderId === p.id;
       const appliedBadge = applied ? '<span class="applied-badge">active</span>' : '';
       const changeN = workspace.providerChangeCounts[p.id] || 0;
@@ -4402,7 +4446,8 @@ export function renderCloudProviders({ registryFilter: initialRegFilter } = {}) 
         e.stopPropagation();
         refreshBtn.disabled = true;
         refreshBtn.textContent = '⟳';
-        const refreshSponsored = async (nowIso) => {
+        const refreshSponsored = async (nowIso, stamp = true) => {
+          if (stamp) Storage.setProviderRefreshedAt(cid, nowIso);
           // Adopted (dyn:) cards always re-sync their index + stamp "just now".
           // Custom (cst:) cards rely on provider intel, whose lastCheckedAt the
           // server bumps on fetch-models.
@@ -4441,7 +4486,7 @@ export function renderCloudProviders({ registryFilter: initialRegFilter } = {}) 
             // Old backend (no /fetch-models) or transient failure: degrade
             // gracefully — still move the card's "checked" time and re-sync what
             // we can, and tell the user exactly why re-import didn't run.
-            await refreshSponsored(nowIso);
+            await refreshSponsored(nowIso, false);
             notify.toast('Models not re-imported — restart the backend server (run `npm start`) to enable adopted-provider refresh', 'warning');
           } else {
             notify.toast('Refresh failed', 'error');
@@ -4449,7 +4494,7 @@ export function renderCloudProviders({ registryFilter: initialRegFilter } = {}) 
         } catch (err) {
           if (cid.startsWith('dyn:')) {
             const nowIso = new Date().toISOString();
-            await refreshSponsored(nowIso).catch(() => {});
+            await refreshSponsored(nowIso, false).catch(() => {});
             notify.toast('Refresh unavailable — restart the backend server (run `npm start`)', 'warning');
           } else {
             notify.toast('Refresh failed', 'error');
@@ -4481,7 +4526,7 @@ export function renderCloudProviders({ registryFilter: initialRegFilter } = {}) 
     const src = e.logo && e.logoSource && e.logoSource !== 'fallback'
       ? `/api/ecosystem/logo?url=${encodeURIComponent(e.logo)}` : '';
     const logo = src
-      ? `<img class="pc-logo-sm" src="${src}" alt="" onerror="this.outerHTML='<div class=&quot;pc-logo-sm&quot;>' + ${JSON.stringify(ecoInitials(e.name))} + '</div>'" />`
+      ? `<img class="pc-logo-sm" src="${src}" alt="" onerror="this.outerHTML='<div class=&quot;pc-logo-sm&quot;>' + ${jsString(ecoInitials(e.name))} + '</div>'" />`
       : `<div class="pc-logo-sm">${esc(ecoInitials(e.name))}</div>`;
     const stateBadge = adopted ? '<span class="badge ok">adopted</span>' : '<span class="badge">discovered</span>';
     const cfgBadge = cfg && adopted ? '<span class="badge cc">configurable</span>' : '';

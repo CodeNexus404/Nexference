@@ -16,6 +16,7 @@ import { PROVIDERS } from './registry.js';
 import { buildCustomProviderRecord, validateCustomProvider } from './custom/customProviderService.js';
 import { loadCustomProviderState, writeCustomProviderState } from './custom/customProviderStore.js';
 import { loadDynamicProviders, saveDynamicProviders } from './dynamic/dynamicProviderStore.js';
+import { validateOutboundUrl } from '../utils/urlPolicy.js';
 
 export const PROVIDER_IMPORT_LIMIT_BYTES = 5 * 1024 * 1024;
 export const PROVIDER_IMPORT_LIMIT_CHARS = 5_000_000;
@@ -34,6 +35,11 @@ const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const DANGEROUS_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
 const SECRET_FIELD_RE = /(api[_-]?key|key|token|secret|password|passwd|credential|authorization|auth|session)/i;
 const EXECUTABLE_SCHEME_RE = /^(javascript|data|file|blob):/i;
+// Uploaded provider logos are the only portable non-network payload accepted.
+// The allowlist matches /api/custom-providers/logo-upload and the custom store.
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:svg\+xml|png|x-icon|ico|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
+const MAX_LOGO_URL = 700000;
+const LOGO_MODES = new Set(['website', 'file', 'initials']);
 const BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/i;
 const PROXY_TOKEN_RE = /\b(?:proxy[_-]?token|proxy[_-]?authorization|auth[_-]?token|access[_-]?token|refresh[_-]?token)\b\s*[:=]\s*[^\s,;]+/i;
 const CREDENTIAL_VALUE_RE = /\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{8,}|tr_[A-Za-z0-9_-]{8,}|github_pat_[A-Za-z0-9_]{8,}|ghp_[A-Za-z0-9]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|npm_[A-Za-z0-9]{8,}|AIza[A-Za-z0-9_-]{8,})\b/;
@@ -63,7 +69,7 @@ const CUSTOM_RECORD_FIELDS = [
 const CUSTOM_IDENTITY_FIELDS = ['name', 'website', 'description'];
 const CUSTOM_API_FIELDS = ['baseUrl', 'format'];
 const CUSTOM_AUTH_FIELDS = ['required', 'type'];
-const CUSTOM_LOGO_FIELDS = ['url', 'source', 'status'];
+const CUSTOM_LOGO_FIELDS = ['mode', 'url', 'source', 'status'];
 const CUSTOM_INTEGRATION_RECORD_FIELDS = ['status'];
 const CUSTOM_CONNECTION_FIELDS = ['status', 'lastTestedAt'];
 const CUSTOM_PROVENANCE_RECORD_FIELDS = ['source', 'createdAt', 'updatedAt'];
@@ -78,7 +84,7 @@ const DYNAMIC_RECORD_FIELDS = [
   'updatedAt', 'discoveredAt', 'website', 'documentationUrl', 'logo', 'source', 'capabilities',
   'access', 'integration', 'modelSupport', 'compatibilityNote', 'provenance',
 ];
-const DYNAMIC_LOGO_FIELDS = ['url', 'source', 'status'];
+const DYNAMIC_LOGO_FIELDS = ['mode', 'url', 'source', 'status'];
 const DYNAMIC_SOURCE_FIELDS = ['type', 'name', 'url', 'confidence'];
 const DYNAMIC_CAPABILITY_FIELDS = ['openaiCompatible', 'anthropicCompatible', 'customBaseUrl', 'modelDiscovery'];
 const DYNAMIC_ACCESS_FIELDS = ['type', 'requiresApiKey', 'pricingStatus'];
@@ -89,6 +95,10 @@ const DYNAMIC_MODEL_FIELDS = ['modelId', 'id', 'name', 'source', 'accessType', '
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const clone = (value) => JSON.parse(JSON.stringify(value));
+const isSafeLogoDataUrl = (value) => typeof value === 'string'
+  && value.length <= MAX_LOGO_URL
+  && SAFE_DATA_IMAGE_RE.test(value);
+const isLogoUrlPath = (path) => /\.logo\.url$/.test(path);
 
 class ImportRecordError extends Error {
   constructor(code, message, path) {
@@ -142,8 +152,11 @@ function scanRequest(value, errors, path = 'root', depth = 1) {
     if (BEARER_RE.test(value) || PROXY_TOKEN_RE.test(value) || CREDENTIAL_VALUE_RE.test(value) || ENV_ASSIGNMENT_RE.test(value)) {
       errors.push(issue('SECRET_FIELD_DETECTED', 'Credential-shaped value detected', path));
     }
-    if (EXECUTABLE_SCHEME_RE.test(value) || credentialBearingUrl(value)) {
+    if (EXECUTABLE_SCHEME_RE.test(value) && !(isLogoUrlPath(path) && isSafeLogoDataUrl(value))) {
       errors.push(issue('UNSAFE_URL', 'Executable or credential-bearing URL detected', path));
+    }
+    if (credentialBearingUrl(value)) {
+      errors.push(issue('UNSAFE_URL', 'Credential-bearing URL detected', path));
     }
     if (ABSOLUTE_PATH_RE.test(value) || COOKIE_VALUE_RE.test(value)) {
       errors.push(issue('FORBIDDEN_CONTENT', 'Filesystem path or session content detected', path));
@@ -290,6 +303,14 @@ function deepEqual(a, b) {
   return keysA.length === keysB.length && keysA.every((key, index) => key === keysB[index] && deepEqual(a[key], b[key]));
 }
 
+function assertImportedUrl(value, path, errors, { requireHttps = false } = {}) {
+  if (!value) return;
+  if (isLogoUrlPath(path) && isSafeLogoDataUrl(value)) return;
+  if (typeof value !== 'string' || !validateOutboundUrl(value, { requireHttps }).ok) {
+    errors.push(issue('UNSAFE_URL', 'Imported URL is not allowed', path));
+  }
+}
+
 function assertAllowedKeys(value, allowed, path, errors) {
   if (!isPlainObject(value)) {
     errors.push(issue('INVALID_FINAL_RECORD', 'Stored record section must be an object', path));
@@ -305,7 +326,10 @@ function assertSafeStoredStrings(value, path, errors) {
     if (BEARER_RE.test(value) || PROXY_TOKEN_RE.test(value) || CREDENTIAL_VALUE_RE.test(value) || ENV_ASSIGNMENT_RE.test(value)) {
       errors.push(issue('SECRET_FIELD_DETECTED', 'Credential-shaped value detected in stored record', path));
     }
-    if (EXECUTABLE_SCHEME_RE.test(value) || credentialBearingUrl(value)) {
+    if (EXECUTABLE_SCHEME_RE.test(value) && !(isLogoUrlPath(path) && isSafeLogoDataUrl(value))) {
+      errors.push(issue('UNSAFE_URL', 'Unsafe URL detected in stored record', path));
+    }
+    if (credentialBearingUrl(value)) {
       errors.push(issue('UNSAFE_URL', 'Unsafe URL detected in stored record', path));
     }
     if (ABSOLUTE_PATH_RE.test(value) || COOKIE_VALUE_RE.test(value)) {
@@ -336,17 +360,12 @@ function validateFinalCustomRecord(record, path, errors) {
   assertAllowedKeys(record.connection, CUSTOM_CONNECTION_FIELDS, `${path}.connection`, errors);
   assertAllowedKeys(record.provenance, CUSTOM_PROVENANCE_RECORD_FIELDS, `${path}.provenance`, errors);
   assertAllowedKeys(record.modelSupport, CUSTOM_MODEL_SUPPORT_FIELDS, `${path}.modelSupport`, errors);
-  if (record.logo?.url && String(record.logo.url).startsWith('data:')) {
-    errors.push(issue('BASE64_LOGO_REJECTED', 'Base64 logo data is not persisted', `${path}.logo.url`));
+  if (record.logo?.mode && !LOGO_MODES.has(record.logo.mode)) {
+    errors.push(issue('INVALID_FINAL_RECORD', 'Stored logo setting is unsupported', `${path}.logo.mode`));
   }
-  if (record.api?.baseUrl) {
-    try {
-      const url = new URL(record.api.baseUrl);
-      if (url.protocol !== 'https:') errors.push(issue('UNSAFE_URL', 'Stored custom base URL must use HTTPS', `${path}.api.baseUrl`));
-    } catch {
-      errors.push(issue('UNSAFE_URL', 'Stored custom base URL is invalid', `${path}.api.baseUrl`));
-    }
-  }
+  assertImportedUrl(record.logo?.url, `${path}.logo.url`, errors, { requireHttps: true });
+  assertImportedUrl(record.api?.baseUrl, `${path}.api.baseUrl`, errors, { requireHttps: true });
+  assertImportedUrl(record.identity?.website, `${path}.identity.website`, errors);
   (record.modelSupport?.models || []).forEach((model, index) => {
     assertAllowedKeys(model, CUSTOM_MODEL_FIELDS, `${path}.modelSupport.models[${index}]`, errors);
   });
@@ -364,9 +383,14 @@ function validateFinalDynamicRecord(record, path, errors) {
   assertAllowedKeys(record.integration, DYNAMIC_INTEGRATION_RECORD_FIELDS, `${path}.integration`, errors);
   assertAllowedKeys(record.provenance, DYNAMIC_PROVENANCE_FIELDS, `${path}.provenance`, errors);
   assertAllowedKeys(record.modelSupport, DYNAMIC_MODEL_SUPPORT_FIELDS, `${path}.modelSupport`, errors);
-  if (record.logo?.url && String(record.logo.url).startsWith('data:')) {
-    errors.push(issue('BASE64_LOGO_REJECTED', 'Base64 logo data is not persisted', `${path}.logo.url`));
+  if (record.logo?.mode && !LOGO_MODES.has(record.logo.mode)) {
+    errors.push(issue('INVALID_FINAL_RECORD', 'Stored logo setting is unsupported', `${path}.logo.mode`));
   }
+  assertImportedUrl(record.logo?.url, `${path}.logo.url`, errors, { requireHttps: true });
+  assertImportedUrl(record.website, `${path}.website`, errors);
+  assertImportedUrl(record.documentationUrl, `${path}.documentationUrl`, errors);
+  assertImportedUrl(record.source?.url, `${path}.source.url`, errors);
+  assertImportedUrl(record.integration?.baseUrl, `${path}.integration.baseUrl`, errors);
   if (record.integration?.adapterType && !DYNAMIC_ADAPTER_FORMATS.includes(record.integration.adapterType)) {
     errors.push(issue('INVALID_FINAL_RECORD', 'Stored adapter type is unsupported', `${path}.integration.adapterType`));
   }
@@ -392,6 +416,23 @@ function slugify(name) {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 48) || 'provider';
+}
+
+function normalizedImportedLogo(raw) {
+  if (typeof raw === 'string') {
+    return { mode: 'website', url: raw || null, source: 'website', status: raw ? 'resolved' : 'none' };
+  }
+  const logo = isPlainObject(raw) ? raw : {};
+  const url = typeof logo.url === 'string' && logo.url ? logo.url : null;
+  const candidateSource = typeof logo.source === 'string' && logo.source
+    && !['keep', 'current'].includes(logo.source.toLowerCase()) ? logo.source : null;
+  const derivedMode = candidateSource?.toLowerCase() === 'upload' ? 'file'
+    : ['generated', 'fallback'].includes(candidateSource?.toLowerCase()) ? 'initials' : 'website';
+  const mode = LOGO_MODES.has(logo.mode) ? logo.mode : derivedMode;
+  const source = candidateSource || (mode === 'file' ? 'upload' : mode === 'initials' ? 'generated' : 'website');
+  const status = typeof logo.status === 'string' && logo.status
+    ? logo.status : (url ? 'resolved' : mode === 'initials' ? 'available' : 'none');
+  return { mode, url, source, status };
 }
 
 function buildCustomModels(provider, path) {
@@ -445,6 +486,7 @@ function buildCustomRecord(provider, targetId, path, warnings) {
     baseUrl: provider.baseUrl || undefined,
     description: provider.description || undefined,
     format: provider.format || undefined,
+    logo: normalizedImportedLogo(provider.logo),
   };
   const validation = validateCustomProvider(flat);
   if (!validation.valid) {
@@ -565,7 +607,7 @@ function buildDynamicRecord(provider, targetId, path) {
     discoveredAt: provider.discoveredAt || provider.provenance?.discoveredAt || now,
     website: provider.website || null,
     documentationUrl: provider.documentationUrl || null,
-    logo: { url: null, source: 'fallback', status: 'none' },
+    logo: normalizedImportedLogo(provider.logo),
     source: {
       type: provider.source?.type || 'unknown',
       name: provider.source?.name || 'unknown',
@@ -810,6 +852,65 @@ async function restoreState(category, adapters, snapshot, errors, restored) {
  * result only; raw store contents, provider records and filesystem paths are
  * never included.
  */
+// Serialize imports so two overlapping requests cannot both build a plan from
+// the same whole-store snapshot. CRUD call sites are synchronous in the current
+// stores; the pre-write conflict check below detects any change they made.
+let importQueue = Promise.resolve();
+function withImportLock(task) {
+  const run = importQueue.then(task, task);
+  importQueue = run.then(() => {}, () => {});
+  return run;
+}
+
+function stateReader(category, adapters) {
+  return category === 'customProviders' ? adapters.readCustomState : adapters.readDynamicState;
+}
+
+function stateNormalizer(category) {
+  return category === 'customProviders' ? normalizeCustomState : normalizeDynamicState;
+}
+
+async function assertStoreUnchanged(category, adapters, snapshot) {
+  const actual = stateNormalizer(category)(await stateReader(category, adapters)());
+  if (!deepEqual(actual, snapshot)) {
+    throw new ImportFailure('STATE_CONFLICT', `${category} changed while the import was running; retry the import`, category);
+  }
+}
+
+// Never compensate over a state newer than our own write. If another writer
+// changed the store while the import was failing, leave that state intact.
+async function restoreOwnedState(category, adapters, snapshot, expected, errors, restored) {
+  const reader = stateReader(category, adapters);
+  let actual;
+  try {
+    actual = stateNormalizer(category)(await reader());
+  } catch {
+    restored[category] = false;
+    errors.push(issue('COMPENSATION_FAILED', `${category} could not be re-read before compensation`, category));
+    return;
+  }
+  // If the store already matches the pre-import snapshot, no destructive
+  // rollback is needed. This covers both a writer that never completed and a
+  // verification read that failed without persisting our intended state.
+  if (deepEqual(actual, snapshot)) {
+    restored[category] = true;
+    return;
+  }
+  if (expected === undefined || !deepEqual(actual, expected)) {
+    // Only overwrite state that is exactly the write we attempted. Anything
+    // else may belong to a newer writer and must be left intact.
+    restored[category] = false;
+    errors.push(issue('COMPENSATION_SKIPPED_CONFLICT', `${category} changed after the failed write; it was not overwritten`, category));
+    return;
+  }
+  await restoreState(category, adapters, snapshot, errors, restored);
+}
+
+/**
+ * Execute provider imports from an untrusted HTTP request. Returns a structured
+ * result only; raw store contents, provider records and filesystem paths are
+ * never included.
+ */
 export async function executeProviderImport(request, options = {}) {
   const validation = validateRequestShape(request);
   if (!validation.ok) {
@@ -824,114 +925,123 @@ export async function executeProviderImport(request, options = {}) {
   }
 
   const adapters = { ...defaultAdapters, ...(options.adapters || {}) };
-  try {
-    const customBefore = normalizeCustomState(await adapters.readCustomState());
-    const dynamicBefore = normalizeDynamicState(await adapters.readDynamicState());
-    const plan = buildImportPlan(validation.parsed.document, validation.mode, validation.mappings, customBefore, dynamicBefore);
-    const categories = {
-      customProviders: categoryResult(plan, 'customProviders', { status: 'not-attempted', imported: 0 }),
-      adoptedProviders: categoryResult(plan, 'adoptedProviders', { status: 'not-attempted', imported: 0 }),
-    };
-    if (plan.errors.length) {
-      return {
-        ...failureResult({ mode: validation.mode, plan, errors: plan.errors, warnings: validation.warnings, categories }),
-        httpStatus: 400,
-      };
-    }
-
-    const customFinal = clone(customBefore);
-    const dynamicFinal = clone(dynamicBefore);
-    for (const item of plan.custom) customFinal.providers.push(item.record);
-    for (const item of plan.adopted) dynamicFinal.providers.push(item.record);
-
-    const capacityErrors = [];
-    if (customFinal.providers.length > MAX_CUSTOM_PROVIDERS) capacityErrors.push(issue('STORE_LIMIT_EXCEEDED', 'Custom provider store limit exceeded', 'customProviders'));
-    if (dynamicFinal.providers.length > MAX_DYNAMIC_PROVIDERS) capacityErrors.push(issue('STORE_LIMIT_EXCEEDED', 'Dynamic provider store limit exceeded', 'adoptedProviders'));
-    if (capacityErrors.length) {
-      return {
-        ...failureResult({ mode: validation.mode, plan, errors: capacityErrors, warnings: validation.warnings, categories }),
-        httpStatus: 400,
-      };
-    }
-
-    if (!plan.custom.length && !plan.adopted.length) {
-      return {
-        ...successResult(plan, validation.mode, validation.warnings, { customProviders: true, adoptedProviders: true }),
-        httpStatus: 200,
-      };
-    }
-
-    const attempted = [];
-    const verification = { customProviders: null, adoptedProviders: null };
-    const restored = { customProviders: false, adoptedProviders: false };
+  const runImport = async () => {
     try {
-      if (plan.custom.length) {
-        attempted.push('customProviders');
-        const written = await adapters.writeCustomState(clone(customFinal));
-        if (written === false) throw new ImportFailure('CUSTOM_WRITE_FAILED', 'Custom provider store write failed');
-      }
-      if (plan.adopted.length) {
-        attempted.push('adoptedProviders');
-        const written = await adapters.writeDynamicState(clone(dynamicFinal));
-        if (written === false) throw new ImportFailure('DYNAMIC_WRITE_FAILED', 'Adopted provider store write failed');
+      const customBefore = normalizeCustomState(await adapters.readCustomState());
+      const dynamicBefore = normalizeDynamicState(await adapters.readDynamicState());
+      const plan = buildImportPlan(validation.parsed.document, validation.mode, validation.mappings, customBefore, dynamicBefore);
+      const categories = {
+        customProviders: categoryResult(plan, 'customProviders', { status: 'not-attempted', imported: 0 }),
+        adoptedProviders: categoryResult(plan, 'adoptedProviders', { status: 'not-attempted', imported: 0 }),
+      };
+      if (plan.errors.length) {
+        return {
+          ...failureResult({ mode: validation.mode, plan, errors: plan.errors, warnings: validation.warnings, categories }),
+          httpStatus: 400,
+        };
       }
 
-      if (plan.custom.length) await verifyStoredState(adapters.readCustomState, customFinal, 'customProviders', [], verification);
-      if (plan.adopted.length) await verifyStoredState(adapters.readDynamicState, dynamicFinal, 'adoptedProviders', [], verification);
-      const verificationErrors = [];
-      if (verification.customProviders !== true && plan.custom.length) verificationErrors.push(issue('VERIFICATION_FAILED', 'Custom provider verification failed', 'customProviders'));
-      if (verification.adoptedProviders !== true && plan.adopted.length) verificationErrors.push(issue('VERIFICATION_FAILED', 'Adopted provider verification failed', 'adoptedProviders'));
-      if (verificationErrors.length) throw new ImportFailure('VERIFICATION_FAILED', 'Persisted provider records did not verify');
+      const customFinal = clone(customBefore);
+      const dynamicFinal = clone(dynamicBefore);
+      for (const item of plan.custom) customFinal.providers.push(item.record);
+      for (const item of plan.adopted) dynamicFinal.providers.push(item.record);
 
-      return {
-        ...successResult(plan, validation.mode, validation.warnings, verification),
-        httpStatus: 200,
-      };
-    } catch (failure) {
-      const errors = [issue(failure.code || 'PERSISTENCE_FAILED', failure.message || 'Provider import failed', failure.path || 'root')];
-      const compensationErrors = [];
-      for (const category of [...attempted].reverse()) {
-        const snapshot = category === 'customProviders' ? customBefore : dynamicBefore;
-        await restoreState(category, adapters, snapshot, compensationErrors, restored);
+      const capacityErrors = [];
+      if (customFinal.providers.length > MAX_CUSTOM_PROVIDERS) capacityErrors.push(issue('STORE_LIMIT_EXCEEDED', 'Custom provider store limit exceeded', 'customProviders'));
+      if (dynamicFinal.providers.length > MAX_DYNAMIC_PROVIDERS) capacityErrors.push(issue('STORE_LIMIT_EXCEEDED', 'Dynamic provider store limit exceeded', 'adoptedProviders'));
+      if (capacityErrors.length) {
+        return {
+          ...failureResult({ mode: validation.mode, plan, errors: capacityErrors, warnings: validation.warnings, categories }),
+          httpStatus: 400,
+        };
       }
-      errors.push(...compensationErrors);
-      const failedCategory = (category, countKey) => {
-        const attemptedHere = attempted.includes(category);
-        return categoryResult(plan, category, {
-          status: !attemptedHere ? 'not-attempted' : (restored[category] ? 'compensated' : 'failed'),
-          imported: 0,
-          failed: plan[countKey].length,
-          attempted: attemptedHere,
-          compensated: restored[category],
-        });
-      };
-      const failedCategories = {
-        customProviders: failedCategory('customProviders', 'custom'),
-        adoptedProviders: failedCategory('adoptedProviders', 'adopted'),
-      };
+
+      if (!plan.custom.length && !plan.adopted.length) {
+        return {
+          ...successResult(plan, validation.mode, validation.warnings, { customProviders: true, adoptedProviders: true }),
+          httpStatus: 200,
+        };
+      }
+
+      const attempted = [];
+      const writtenExpected = {};
+      const verification = { customProviders: null, adoptedProviders: null };
+      const restored = { customProviders: false, adoptedProviders: false };
+      try {
+        if (plan.custom.length) {
+          await assertStoreUnchanged('customProviders', adapters, customBefore);
+          attempted.push('customProviders');
+          const written = await adapters.writeCustomState(clone(customFinal));
+          if (written === false) throw new ImportFailure('CUSTOM_WRITE_FAILED', 'Custom provider store write failed');
+          writtenExpected.customProviders = customFinal;
+        }
+        if (plan.adopted.length) {
+          await assertStoreUnchanged('adoptedProviders', adapters, dynamicBefore);
+          attempted.push('adoptedProviders');
+          const written = await adapters.writeDynamicState(clone(dynamicFinal));
+          if (written === false) throw new ImportFailure('DYNAMIC_WRITE_FAILED', 'Adopted provider store write failed');
+          writtenExpected.adoptedProviders = dynamicFinal;
+        }
+
+        if (plan.custom.length) await verifyStoredState(adapters.readCustomState, customFinal, 'customProviders', [], verification);
+        if (plan.adopted.length) await verifyStoredState(adapters.readDynamicState, dynamicFinal, 'adoptedProviders', [], verification);
+        const verificationErrors = [];
+        if (verification.customProviders !== true && plan.custom.length) verificationErrors.push(issue('VERIFICATION_FAILED', 'Custom provider verification failed', 'customProviders'));
+        if (verification.adoptedProviders !== true && plan.adopted.length) verificationErrors.push(issue('VERIFICATION_FAILED', 'Adopted provider verification failed', 'adoptedProviders'));
+        if (verificationErrors.length) throw new ImportFailure('VERIFICATION_FAILED', 'Persisted provider records did not verify');
+
+        return {
+          ...successResult(plan, validation.mode, validation.warnings, verification),
+          httpStatus: 200,
+        };
+      } catch (failure) {
+        const errors = [issue(failure.code || 'PERSISTENCE_FAILED', failure.message || 'Provider import failed', failure.path || 'root')];
+        const compensationErrors = [];
+        for (const category of [...attempted].reverse()) {
+          const snapshot = category === 'customProviders' ? customBefore : dynamicBefore;
+          await restoreOwnedState(category, adapters, snapshot, writtenExpected[category], compensationErrors, restored);
+        }
+        errors.push(...compensationErrors);
+        const failedCategory = (category, countKey) => {
+          const attemptedHere = attempted.includes(category);
+          return categoryResult(plan, category, {
+            status: !attemptedHere ? 'not-attempted' : (restored[category] ? 'compensated' : 'failed'),
+            imported: 0,
+            failed: plan[countKey].length,
+            attempted: attemptedHere,
+            compensated: restored[category],
+          });
+        };
+        const failedCategories = {
+          customProviders: failedCategory('customProviders', 'custom'),
+          adoptedProviders: failedCategory('adoptedProviders', 'adopted'),
+        };
+        return {
+          ...failureResult({
+            mode: validation.mode,
+            plan,
+            errors,
+            warnings: validation.warnings,
+            categories: failedCategories,
+            verification,
+            restored,
+          }),
+          httpStatus: failure.code === 'STATE_CONFLICT' ? 409 : 500,
+        };
+      }
+    } catch (error) {
       return {
         ...failureResult({
           mode: validation.mode,
-          plan,
-          errors,
+          errors: [issue('INTERNAL_ERROR', 'Provider import could not be completed')],
           warnings: validation.warnings,
-          categories: failedCategories,
-          verification,
-          restored,
         }),
         httpStatus: 500,
       };
     }
-  } catch (error) {
-    return {
-      ...failureResult({
-        mode: validation.mode,
-        errors: [issue('INTERNAL_ERROR', 'Provider import could not be completed')],
-        warnings: validation.warnings,
-      }),
-      httpStatus: 500,
-    };
-  }
+  };
+
+  return withImportLock(runImport);
 }
 
 export default executeProviderImport;

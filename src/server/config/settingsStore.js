@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, unlinkSync } from 'fs';
 import { join, dirname } from 'path';
 import { homedir } from 'os';
 import { spawn } from 'child_process';
@@ -75,15 +75,50 @@ export function readSettingsRaw() {
   return readFileSync(SETTINGS_PATH, 'utf-8');
 }
 
+// Only fixed, shell-safe `echo` helpers are accepted. API keys are no longer
+// encoded as arbitrary shell fragments; unsafe keys use ANTHROPIC_AUTH_TOKEN.
+// This also covers the random proxy token emitted by proxyRouter.
+const SAFE_HELPER_VALUE = '[A-Za-z0-9][A-Za-z0-9._~+/=-]{0,255}';
+const SAFE_API_KEY_HELPER_RE = new RegExp(`^echo (?:'${SAFE_HELPER_VALUE}'|${SAFE_HELPER_VALUE})$`);
+
+export function isSafeApiKeyHelper(helper) {
+  if (helper === undefined || helper === null || helper === '') return true;
+  return typeof helper === 'string' && SAFE_API_KEY_HELPER_RE.test(helper);
+}
+
 // Builds the canonical gateway shape. The protected frontend engine produces a
 // config that already conforms (env + apiKeyHelper + model); we normalise to be
 // safe against partial payloads.
 function normalize(config) {
+  if (!isSafeApiKeyHelper(config.apiKeyHelper)) {
+    throw new Error('Invalid apiKeyHelper: only fixed shell-safe echo commands are accepted');
+  }
   return {
     env: { ...(config.env || {}) },
     apiKeyHelper: config.apiKeyHelper,
     model: config.model,
   };
+}
+
+// Best-effort restore to the state that existed before a failed write. Keeps the
+// backup file itself intact, so restore history remains available.
+export function restoreSettingsFromBackup(backupPath, hadExisting = true) {
+  try {
+    if (backupPath && existsSync(backupPath)) {
+      const bytes = readFileSync(backupPath);
+      const tmp = `${SETTINGS_PATH}.restore-${process.pid}-${Date.now()}`;
+      writeFileSync(tmp, bytes, { encoding: 'utf-8', mode: 0o600 });
+      // Never copy-over for Claude settings: a partially copied config is worse
+      // than a failed restore with a clear manual-recovery message.
+      atomicRenameSync(tmp, SETTINGS_PATH, { allowCopyFallback: false });
+      return Buffer.compare(readFileSync(SETTINGS_PATH), bytes) === 0;
+    }
+    if (!hadExisting && existsSync(SETTINGS_PATH)) {
+      unlinkSync(SETTINGS_PATH);
+      return !existsSync(SETTINGS_PATH);
+    }
+  } catch { /* best effort; caller still reports the verification failure */ }
+  return false;
 }
 
 // Atomic, verified write. Returns { merged, backupPath }.
@@ -110,17 +145,21 @@ export function writeSettings(config) {
   // copy fallback for locked destinations on Windows).
   const tmp = `${SETTINGS_PATH}.tmp-${process.pid}-${Date.now()}`;
   writeFileSync(tmp, JSON.stringify(merged, null, 2) + '\n', { encoding: 'utf-8', mode: 0o600 });
-  atomicRenameSync(tmp, SETTINGS_PATH);
+  atomicRenameSync(tmp, SETTINGS_PATH, { allowCopyFallback: false });
 
   // Verify: re-read and structurally compare. If anything is off, we have the
   // backup (backupPath) to restore from.
+  const failVerification = (reason) => {
+    const restored = restoreSettingsFromBackup(backupPath, hadExisting);
+    throw new Error(`${reason}${restored ? '; previous config restored from backup' : '; automatic restore was not possible'}`);
+  };
   const reread = readSettings();
-  if (!reread) throw new Error('verification failed: written file is not valid JSON');
+  if (!reread) failVerification('verification failed: written file is not valid JSON');
   const ok = reread.model === merged.model &&
     reread.apiKeyHelper === merged.apiKeyHelper &&
     reread.env && merged.env &&
     JSON.stringify(reread.env) === JSON.stringify(merged.env);
-  if (!ok) throw new Error('verification failed: written config does not match the generated config');
+  if (!ok) failVerification('verification failed: written config does not match the generated config');
 
   return { merged, backupPath };
 }

@@ -10,7 +10,7 @@ import { renameSync, copyFileSync, unlinkSync } from 'fs';
 // step has already succeeded (the caller's verified re-read confirms the result).
 //
 // POSIX behaviour is intentionally untouched.
-export function atomicRenameSync(src, dest, { attempts = 8, delayMs = 30 } = {}) {
+export function atomicRenameSync(src, dest, { attempts = 8, delayMs = 30, allowCopyFallback = true } = {}) {
   if (process.platform !== 'win32') {
     renameSync(src, dest);
     return;
@@ -23,6 +23,7 @@ export function atomicRenameSync(src, dest, { attempts = 8, delayMs = 30 } = {})
       const code = err && err.code;
       if (!/EBUSY|EPERM|EACCES|EEXIST|ENOTEMPTY/i.test(code || '')) throw err;
       if (i === attempts - 1) {
+        if (!allowCopyFallback) throw err;
         copyFileSync(src, dest);
         unlinkSync(src);
         return;

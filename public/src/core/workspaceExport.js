@@ -30,6 +30,15 @@ const SAFE_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/;
 // suffixes (e.g. "MiniMax: MiniMax M3 (batch)", "claude-fable-5.1[1m]").
 const SAFE_MODEL_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._:\/ @()\[\]-]{0,199}$/;
 const CONTROL_OR_MARKUP_RE = /[\u0000-\u001F<>\\]/;
+// Mirrors the upload endpoint and custom provider service allowlist. Only these
+// image data URLs are portable; arbitrary `data:` payloads remain rejected.
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:svg\+xml|png|x-icon|ico|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
+const MAX_LOGO_URL = 700000;
+const LOGO_MODE_ALIASES = {
+  website: 'website', url: 'website', favicon: 'website', 'fetch-from-url': 'website',
+  file: 'file', upload: 'file', 'upload-file': 'file',
+  initials: 'initials', generated: 'initials', auto: 'initials',
+};
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isSafeValue = (v) => typeof v === 'string' ? v.trim().length > 0
@@ -85,6 +94,63 @@ function safeUrl(value) {
     if (SECRET_FIELD_RE.test(name)) return undefined;
   }
   return url.href;
+}
+
+function safeLogoUrl(value) {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value !== 'string' || value.length > MAX_LOGO_URL || CONTROL_OR_MARKUP_RE.test(value)) return undefined;
+  if (SAFE_DATA_IMAGE_RE.test(value)) return value;
+  return safeUrl(value);
+}
+
+function normalizeLogoMode(value, source, label, issues) {
+  const raw = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (raw && LOGO_MODE_ALIASES[raw]) return LOGO_MODE_ALIASES[raw];
+  if (raw) issues.push(`${label}: unsupported logo setting omitted; fetch from URL will be used`);
+  // Older records have no explicit mode. Derive the user's choice from the
+  // persisted source where possible, and default to fetch-from-URL so a logo
+  // remains portable to another browser or device.
+  const fromSource = typeof source === 'string' ? source.trim().toLowerCase() : '';
+  if (fromSource === 'upload') return 'file';
+  if (fromSource === 'generated' || fromSource === 'fallback') return 'initials';
+  return 'website';
+}
+
+function normalizeLogoSource(mode, value) {
+  const explicit = safeText(value, { max: 40 });
+  const lower = explicit ? explicit.toLowerCase() : '';
+  // `keep` is an edit action, not a persisted logo source. Export it as the
+  // portable default so the JSON has one of the three supported choices.
+  if (lower && lower !== 'keep' && lower !== 'current') {
+    if (mode === 'file') return 'upload';
+    if (mode === 'initials') return 'generated';
+    return explicit;
+  }
+  if (mode === 'file') return 'upload';
+  if (mode === 'initials') return 'generated';
+  return 'website';
+}
+
+function sanitizeLogoSetting(raw, label, issues) {
+  if (typeof raw === 'string') {
+    const url = safeLogoUrl(raw);
+    if (url === undefined) issues.push(`${label}: unsafe logo URL omitted; fetch from URL will be used`);
+    return {
+      mode: 'website',
+      url: url || null,
+      source: 'website',
+      status: url ? 'resolved' : 'none',
+    };
+  }
+  if (!isPlainObject(raw)) {
+    return { mode: 'website', url: null, source: 'website', status: 'none' };
+  }
+  const mode = normalizeLogoMode(raw.mode ?? raw.setting ?? raw.logoMode, raw.source, label, issues);
+  const url = safeLogoUrl(raw.url);
+  if (url === undefined) issues.push(`${label}: unsafe logo URL omitted; fetch from URL will be used`);
+  const source = normalizeLogoSource(mode, raw.source);
+  const status = safeText(raw.status, { max: 40 }) || (url ? 'resolved' : mode === 'initials' ? 'available' : 'none');
+  return { mode, url: url || null, source, status };
 }
 
 // Walk raw inputs (including arrays and nested objects) and explain why a
@@ -225,6 +291,10 @@ function sanitizeCustomProvider(raw, modelsById, issues) {
   if (website) out.website = website;
   const baseUrl = safeUrl(raw.baseUrl);
   if (baseUrl) out.baseUrl = baseUrl;
+  // Custom-provider list responses flatten `logo` to a display URL and carry
+  // the explicit setting in `logoSettings`. Direct callers may pass `logo`
+  // as the full object, so both shapes are accepted.
+  out.logo = sanitizeLogoSetting(raw.logoSettings ?? raw.logo, label, issues);
   const description = safeText(raw.desc ?? raw.description, { max: MAX_DESCRIPTION });
   if (description) out.description = description;
   const format = safeText(raw.format, { max: 40 });
@@ -296,6 +366,7 @@ function sanitizeAdoptedProvider(raw, modelsById, issues) {
   if (website) out.website = website;
   const documentationUrl = safeUrl(raw.documentationUrl);
   if (documentationUrl) out.documentationUrl = documentationUrl;
+  out.logo = sanitizeLogoSetting(raw.logo, label, issues);
 
   const source = pickNested(raw.source, {
     type: (o) => safeText(o.type, { max: 80 }),

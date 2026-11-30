@@ -18,6 +18,7 @@ import { recordActivity } from '../activity/activityService.js';
 import { getCustomProvider } from '../providers/custom/customProviderStore.js';
 import { getDynamicProvider } from '../providers/dynamic/dynamicProviderStore.js';
 import { PROVIDERS as CURATED } from '../providers/registry.js';
+import { safeFetch, validateOutboundUrl } from '../utils/urlPolicy.js';
 import * as store from './proxyStore.js';
 import {
   anthropicError, anthropicToOpenAIRequest, openAIToAnthropicResponse, translateOpenAIStream, ProxyCodecError,
@@ -82,11 +83,10 @@ function proxyUrl(req) {
   return `http://127.0.0.1:${proxyPort(req)}/v1/messages`;
 }
 
+// Stored provider records may intentionally target a local runtime, but the
+// shared structural policy still rejects userinfo, obfuscated IPs and bad schemes.
 function validHttpUrl(u) {
-  try {
-    const o = new URL(u);
-    return o.protocol === 'http:' || o.protocol === 'https:';
-  } catch { return false; }
+  return validateOutboundUrl(u, { allowPrivate: true }).ok;
 }
 
 // Resolve provider metadata server-side, normalising the three record shapes
@@ -239,12 +239,12 @@ proxyRouter.post('/v1/messages', async (req, res) => {
   res.on('close', onClose);
 
   try {
-    const upstream = await fetch(url, {
+    const upstream = await safeFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${active.apiKey}` },
       body: JSON.stringify(openaiReq),
       signal: controller.signal,
-    });
+    }, { allowPrivate: true });
 
     if (!upstream.ok) {
       const raw = await readUpstreamError(upstream);
@@ -297,7 +297,10 @@ proxyRouter.post('/v1/messages', async (req, res) => {
       return;
     }
     if (!res.writableEnded) {
-      return res.status(502).json(anthropicError('api_error', sanitizeMessage(err.message)));
+      const message = err?.code === 'UNSAFE_URL'
+        ? 'Provider endpoint is not allowed.'
+        : sanitizeMessage(err.message);
+      return res.status(502).json(anthropicError('api_error', message));
     }
   } finally {
     res.removeListener('close', onClose);

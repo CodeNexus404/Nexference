@@ -12,6 +12,11 @@ const KEY = (id) => `gw_key_${id}`;
 const BASEURL = (id) => `gw_baseurl_${id}`;
 const MODEL = (id) => `gw_model_${id}`;
 const PAID = (id) => `gw_paid_${id}`;
+// Per-provider "last refreshed" timestamps. These are browser-local so the
+// card's "· checked" row remains correct after the dashboard server restarts,
+// even for custom/adopted providers whose last model fetch the server does not
+// persist. Only non-sensitive ISO timestamps are stored.
+const REFRESHED = (id) => `nx_refreshed_${id}`;
 const CUSTOM_FORMAT = 'gw_custom_format';
 // The two supported Custom Gateway shapes. Anything else (missing, old
 // "openai-compatible" spelling, or hand-edited localStorage) is normalized to a
@@ -69,6 +74,30 @@ export const Storage = {
   setPaid(id, val) {
     const on = val === true || val === '1';
     localStorage.setItem(PAID(id), on ? '1' : '0');
+  },
+  getProviderRefreshedAt(id) {
+    const raw = localStorage.getItem(REFRESHED(id));
+    const ms = Date.parse(raw || '');
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+  },
+  setProviderRefreshedAt(id, iso = new Date().toISOString()) {
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return null;
+    const normalized = new Date(ms).toISOString();
+    localStorage.setItem(REFRESHED(id), normalized);
+    return normalized;
+  },
+  // Cards may have both a server timestamp (provider intelligence / record
+  // update) and a browser-local refresh stamp. Show whichever is newer so a
+  // refresh in this browser wins, while a newer server-side check still wins
+  // when another session refreshed the same provider.
+  latestProviderRefreshAt(id, fallbackIso) {
+    const localMs = Date.parse(this.getProviderRefreshedAt(id) || '');
+    const fallbackMs = Date.parse(fallbackIso || '');
+    if (Number.isFinite(localMs) && (!Number.isFinite(fallbackMs) || localMs >= fallbackMs)) {
+      return new Date(localMs).toISOString();
+    }
+    return Number.isFinite(fallbackMs) ? new Date(fallbackMs).toISOString() : null;
   },
   getCustomFormat() {
     return normalizeCustomFormat(localStorage.getItem(CUSTOM_FORMAT));

@@ -54,9 +54,9 @@ router.onRouteChange((name) => {
 function navigate(name) { router.navigate(name); }
 
 document.addEventListener('DOMContentLoaded', async () => {
-  // Clear any stale custom-gateway values from a previous build.
+  // Clear only the retired URL key. `gw_model_custom` is an active,
+  // export/import allowlisted setting and must not be wiped on boot.
   localStorage.removeItem('gw_custom_url');
-  localStorage.removeItem('gw_model_custom');
 
   Storage.initProviderDefaults(PROVIDERS);
   await UI.fetchCachedModels();
@@ -184,6 +184,7 @@ const GLOBALS = {
   renderModels: UI.renderModels,
   useModel: UI.useModel,
   fetchProviderIntel: UI.fetchProviderIntel,
+  fetchProviderSilent: UI.fetchProviderSilent,
   refreshProviderIntelligence: UI.refreshProviderIntelligence,
   openProviderIntelligence: UI.openProviderIntelligence,
   openProviderChangesModal: UI.openProviderChangesModal,

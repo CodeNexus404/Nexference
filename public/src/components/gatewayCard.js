@@ -1,4 +1,4 @@
-import { esc, norm, logoHtml, monoOf } from './util.js';
+import { esc, norm, logoHtml, monoOf, jsString } from './util.js';
 import { workspace, getFreeModels, getModels, getModelSource, isFetching } from '../core/state.js';
 import { Storage } from '../core/storage.js';
 import { pick, openProviderIntelligence } from '../ui/app.js';
@@ -26,6 +26,19 @@ export function createGatewayCard(provider) {
 
   const key = Storage.getKey(provider.id);
   const model = Storage.getModel(provider.id);
+  // Inline handlers are JS contexts, not HTML text. Serialize caller-derived
+  // values as JS string literals so quotes/backslashes cannot break out.
+  const idJs = jsString(provider.id);
+  const idAttr = esc(provider.id);
+  const baseJs = jsString(norm(provider.baseUrl || ''));
+  const refreshCall = provider.id.startsWith('cst:')
+    ? `window.fetchCustomProviderModelsSilent && window.fetchCustomProviderModelsSilent(${idJs})`
+    : `refreshProviderModels(${idJs})`;
+  // Avoid interpolating an ID into a CSS selector entirely; find the sibling
+  // input within this card instead.
+  const testUrlExpr = provider.hasCustomUrl
+    ? `this.closest('.card').querySelector('input[class*="base-url-"]')?.value || ${baseJs}`
+    : baseJs;
   const FORMAT_META = {
     anthropic: { label: 'Anthropic', color: '#d98a5b' },
     openai: { label: 'OpenAI', color: '#10a37f' },
@@ -89,7 +102,7 @@ export function createGatewayCard(provider) {
       <div class="card-id">
         <div class="card-name">
           ${provider.name}
-          <span class="configured-badge" id="keybadge-${provider.id}" style="${hasKey ? '' : 'display:none'}">configured</span>
+          <span class="configured-badge" id="keybadge-${idAttr}" style="${hasKey ? '' : 'display:none'}">configured</span>
           ${workspace.appliedProviderId === provider.id ? '<span class="applied-badge">active</span>' : ''}
         </div>
         <div class="card-sub">${provider.sub}</div>
@@ -117,48 +130,48 @@ export function createGatewayCard(provider) {
     <div class="inp-row model-head" onclick="event.stopPropagation()">
       <label class="inp-label">Model</label>
       <label class="paid-toggle" title="Show paid models in the list">
-        <input type="checkbox" ${showPaid ? 'checked' : ''} onchange="togglePaid('${provider.id}', this.checked)">
+        <input type="checkbox" ${showPaid ? 'checked' : ''} onchange="togglePaid(${idJs}, this.checked)">
         <span class="paid-track"></span>
         <span class="paid-text">Paid</span>
       </label>
     </div>`}
     ${(provider.hasCustomUrl && !provider.id.startsWith('cst:')) ? `
     <div class="inp-row" onclick="event.stopPropagation()">
-      <input class="inp base-url-${provider.id}" type="text" value="${esc(workspace.customUrl)}" placeholder="Gateway base URL (e.g. https://your-gateway.com/v1/)" oninput="setCustomUrl(this.value)">
+      <input class="inp base-url-${idAttr}" type="text" value="${esc(workspace.customUrl)}" placeholder="Gateway base URL (e.g. https://your-gateway.com/v1/)" oninput="setCustomUrl(this.value)">
       <select class="fmt-sel" onchange="setFmt(this.value)">
         <option value="anthropic" ${workspace.customFormat === 'anthropic' ? 'selected' : ''}>Anthropic</option>
         <option value="openai" ${workspace.customFormat === 'openai' ? 'selected' : ''}>OpenAI</option>
       </select>
     </div>
     <div class="inp-row" onclick="event.stopPropagation()" style="margin-top:8px">
-      <input class="inp api-key-${provider.id}" type="password" placeholder="Enter API key…" value="${esc(key)}" oninput="setKey('${provider.id}', this.value)">
+      <input class="inp api-key-${idAttr}" type="password" placeholder="Enter API key…" value="${esc(key)}" oninput="setKey(${idJs}, this.value)">
     </div>
     <div class="inp-row" onclick="event.stopPropagation()" style="margin-top:8px">
-      <input class="inp model-${provider.id}" type="text" value="${esc(workspace.customModel)}" placeholder="Model ID (e.g. claude-sonnet-4-5)" oninput="setCustomModel(this.value)">
+      <input class="inp model-${idAttr}" type="text" value="${esc(workspace.customModel)}" placeholder="Model ID (e.g. claude-sonnet-4-5)" oninput="setCustomModel(this.value)">
     </div>
     ` : `
     <div class="inp-row" onclick="event.stopPropagation()">
-      <input class="inp api-key-${provider.id}" type="password" placeholder="${provider.publicModels ? 'API key (optional)…' : 'Enter API key…'}"
-             value="${esc(key)}" oninput="setKey('${provider.id}', this.value)">
+      <input class="inp api-key-${idAttr}" type="password" placeholder="${provider.publicModels ? 'API key (optional)…' : 'Enter API key…'}"
+             value="${esc(key)}" oninput="setKey(${idJs}, this.value)">
       ${provider.signup ? `<a class="getkey" href="${provider.signup}" target="_blank" onclick="event.stopPropagation()" title="Get a free key">get key →</a>` : ''}
     </div>
 
     <div class="inp-row" onclick="event.stopPropagation()" style="margin-top: 8px;">
       <div class="model-select-wrapper">
         ${hasLiveModels
-          ? `<select class="inp model-${provider.id}" onchange="chooseModel('${provider.id}', this.value)">
+          ? `<select class="inp model-${idAttr}" onchange="chooseModel(${idJs}, this.value)">
               ${listModels.map(m => `<option value="${esc(m.id)}" ${model === m.id ? 'selected' : ''}>${esc(m.name || m.id)}${freeIds.has(m.id) ? '  ·free' : ''}</option>`).join('')}
             </select>`
-          : `<input class="inp model-${provider.id}" type="text" value="${esc(model)}" placeholder="${provider.id.startsWith('cst:') ? 'Enter model ID' : 'Enter model ID (e.g. ' + (provider.format === 'openai' ? 'gpt-4o' : 'claude-sonnet-4') + ')'}" oninput="setModel('${provider.id}', this.value)">`}
-        <button class="btn-refresh refresh-${provider.id}" onclick="event.stopPropagation(); ${provider.id.startsWith('cst:') ? `window.fetchCustomProviderModelsSilent && window.fetchCustomProviderModelsSilent('${provider.id}')` : `refreshProviderModels('${provider.id}')`}" title="Refresh models" aria-label="Refresh models">
+          : `<input class="inp model-${idAttr}" type="text" value="${esc(model)}" placeholder="${provider.id.startsWith('cst:') ? 'Enter model ID' : 'Enter model ID (e.g. ' + (provider.format === 'openai' ? 'gpt-4o' : 'claude-sonnet-4') + ')'}" oninput="setModel(${idJs}, this.value)">`}
+        <button class="btn-refresh refresh-${provider.id}" onclick="event.stopPropagation(); ${refreshCall}" title="Refresh models" aria-label="Refresh models">
           <svg class="refresh-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
         </button>
       </div>
     </div>
     `}
     <div class="inp-row" onclick="event.stopPropagation()" style="margin-top: 8px;">
-      <button type="button" class="btn btn-test test-btn-${provider.id}" onclick="event.stopPropagation(); testConnection('${provider.id}', ${provider.id.startsWith('cst:') ? `'${norm(provider.baseUrl || '')}'` : provider.hasCustomUrl ? `document.querySelector('.base-url-${provider.id}').value || '${norm(provider.baseUrl)}'` : `'${norm(provider.baseUrl)}'`})">Test Connection</button>
-      <button type="button" class="btn btn-go" onclick="event.stopPropagation(); handleApply(event, '${provider.id}')">Apply Config</button>
+      <button type="button" class="btn btn-test test-btn-${provider.id}" onclick="event.stopPropagation(); testConnection(${idJs}, ${testUrlExpr})">Test Connection</button>
+      <button type="button" class="btn btn-go" onclick="event.stopPropagation(); handleApply(event, ${idJs})">Apply Config</button>
     </div>
   `;
 

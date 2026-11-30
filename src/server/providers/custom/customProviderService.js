@@ -17,10 +17,11 @@ import { getProvider, PROVIDERS } from '../registry.js';
 import { recordChange, CHANGE_TYPES } from '../providerChangeStore.js';
 import { recordActivity } from '../../activity/activityService.js';
 import { scrapeFavicon } from './customLogoResolver.js';
+import { validateOutboundUrl } from '../../utils/urlPolicy.js';
 
 const SUPPORTED_FORMATS = ['openai', 'anthropic', 'gemini', 'unknown'];
-const SAFE_URL_PROTOCOLS = ['https:'];
-const BLOCKED_HOSTS = ['localhost', '127.0.0.1', '0.0.0.0', '::1', '10.', '192.168.', '172.16.', '172.17.', '172.18.', '172.19.', '172.20.', '172.21.', '172.22.', '172.23.', '172.24.', '172.25.', '172.26.', '172.27.', '172.28.', '172.29.', '172.30.', '172.31.'];
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:svg\+xml|png|x-icon|ico|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
+const LOGO_MODES = new Set(['website', 'file', 'initials']);
 
 function slugify(name) {
   return (name || 'custom')
@@ -35,15 +36,33 @@ function generateId(name) {
 }
 
 function sanitizeUrl(url) {
-  if (!url || typeof url !== 'string') return null;
-  try {
-    const u = new URL(url);
-    if (!SAFE_URL_PROTOCOLS.includes(u.protocol)) return null;
-    for (const blocked of BLOCKED_HOSTS) {
-      if (u.hostname === blocked || u.hostname.startsWith(blocked)) return null;
-    }
-    return u.href;
-  } catch { return null; }
+  const checked = validateOutboundUrl(url, { requireHttps: true });
+  return checked.ok ? checked.url.href : null;
+}
+
+// create/update previously persisted `logo` verbatim, bypassing the upload
+// endpoint's image checks. Keep the same shape but allowlist the URL/MIME and
+// size so arbitrary executable schemes and oversized payloads cannot persist.
+function sanitizeLogo(logo) {
+  if (!logo || typeof logo !== 'object' || Array.isArray(logo)) return null;
+  const sourceText = typeof logo.source === 'string' ? logo.source.slice(0, 40) : '';
+  const sourceLower = sourceText.toLowerCase();
+  const status = typeof logo.status === 'string' ? logo.status.slice(0, 40) : 'available';
+  const derivedMode = sourceLower === 'upload' ? 'file'
+    : (sourceLower === 'generated' || sourceLower === 'fallback') ? 'initials'
+      : 'website';
+  const mode = LOGO_MODES.has(logo.mode) ? logo.mode : derivedMode;
+  const source = mode === 'file' ? 'upload'
+    : mode === 'initials' ? 'generated'
+      : (sourceText && !['keep', 'current'].includes(sourceLower) ? sourceText : 'website');
+  if (!logo.url) return { mode, url: null, source: mode === 'initials' ? 'generated' : source, status };
+  if (typeof logo.url !== 'string') return null;
+  if (logo.url.startsWith('data:')) {
+    if (!SAFE_DATA_IMAGE_RE.test(logo.url) || logo.url.length > 700000) return null;
+  } else if (!validateOutboundUrl(logo.url, { requireHttps: true }).ok) {
+    return null;
+  }
+  return { mode, url: logo.url, source: mode === 'initials' ? 'generated' : source, status };
 }
 
 function hasSecrets(obj) {
@@ -76,6 +95,12 @@ export function validateCustomProvider(input) {
   }
   if (input.format && !SUPPORTED_FORMATS.includes(input.format)) {
     errors.push(`API format must be one of: ${SUPPORTED_FORMATS.join(', ')}`);
+  }
+  if (input.logo && !sanitizeLogo(input.logo)) {
+    errors.push('Logo must be a valid HTTPS URL or a supported base64 image.');
+  }
+  if (input.logo && typeof input.logo === 'object' && input.logo.mode && !LOGO_MODES.has(input.logo.mode)) {
+    errors.push('Logo setting must be fetch from URL, upload file, or use initials.');
   }
   if (hasSecrets(input)) {
     errors.push('Provider definition must not contain API keys, tokens, or secrets.');
@@ -139,7 +164,7 @@ export function buildCustomProviderRecord(input) {
       required: true,
       type: 'api-key',
     },
-    logo: input.logo || { url: null, source: 'generated', status: 'available' },
+    logo: sanitizeLogo(input.logo) || { mode: 'website', url: null, source: 'website', status: 'none' },
     modelSupport: {
       status: 'unknown',
       models: [],
@@ -171,7 +196,7 @@ async function resolveLogoFromUrls({ website, baseUrl }, fallback) {
     try {
       const result = await scrapeFavicon(url, { data: true });
       if (result.ok && result.url && result.url.startsWith('data:')) {
-        return { url: result.url, source: 'website', status: 'resolved' };
+        return { mode: 'website', url: result.url, source: 'website', status: 'resolved' };
       }
     } catch { /* try next source */ }
   }
@@ -234,7 +259,7 @@ export async function updateCustomProvider(id, input) {
       baseUrl: input.baseUrl !== undefined ? (sanitizeUrl(input.baseUrl) || existing.api.baseUrl) : existing.api.baseUrl,
       format: input.format || existing.api.format,
     },
-    logo: input.logo || existing.logo,
+    logo: input.logo === undefined ? existing.logo : (sanitizeLogo(input.logo) || { mode: 'website', url: null, source: 'website', status: 'none' }),
     provenance: {
       ...existing.provenance,
       updatedAt: new Date().toISOString(),

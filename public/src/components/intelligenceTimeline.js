@@ -2,7 +2,7 @@
 // activity. Accepts either an intelligence "change" event or an activity record
 // and normalises both into one render. No framework, no date library — grouping
 // uses local date boundaries (Today / Yesterday / earlier).
-import { esc } from './util.js';
+import { esc, jsString } from './util.js';
 
 const SEV_CLASS = {
   IMPORTANT: 'sev-important',
@@ -70,7 +70,7 @@ export function renderTimeline(events = [], { emptyText = 'Nothing recorded yet.
       const cat = it.category ? `<span class="chip chip-sm">${esc(String(it.category))}</span>` : '';
       const conf = it.confidence ? `<span class="badge badge-conf">${esc(String(it.confidence))}</span>` : '';
       const actionBtn = it.action
-        ? `<button class="btn btn-sm ic-tl-act" onclick="intelAction('${esc(it.action)}', '${esc(JSON.stringify({ providerId: it.relatedProviderId, modelId: it.relatedModelId }))}')">View</button>`
+        ? `<button class="btn btn-sm ic-tl-act" onclick="intelAction(${jsString(it.action)}, ${jsString(JSON.stringify({ providerId: it.relatedProviderId, modelId: it.relatedModelId }))})">View</button>`
         : '';
       html.push(`<div class="ic-tl-item">
         <span class="ic-tl-dot ${sev}"></span>

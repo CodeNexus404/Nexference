@@ -12,39 +12,33 @@ export class ClientAdapter {
   }
 }
 
-// Anthropic-compatible → Claude Code config (unchanged behaviour).
+// Anthropic-compatible → Claude Code config (unchanged behaviour for normal keys).
 // Claude Code appends `/v1/messages` to ANTHROPIC_BASE_URL, so we strip any
 // trailing `/v1/` from the gateway base (present for OpenAI-style calls).
 //
 // Two auth shapes exist, matching how each gateway actually authenticates:
-// •  default — apiKeyHelper echo: Claude Code resolves the helper and sends
-  //    the result as `x-api-key` (Anthropic's native header). Correct for
-  //    anthropic, agentrouter, aerolink, freemodel, custom.
-  //
-  // The apiKeyHelper is executed through the OS shell — /bin/sh on macOS/Linux
-  // (strips the single quotes) but cmd.exe on Windows, where single quotes are
-  // literal characters that would ship inside the actual key and break auth.
-  // So the quoted form is emitted only on POSIX; on Windows the key is echoed
-  // bare (API keys are alphanumeric, so no cmd metacharacter risk).
-//  • bearerAuth — TokenRouter-style gateways reject `x-api-key` and demand
-//    `Authorization: Bearer <key>` (their own error message says so). For
-//    these we emit ANTHROPIC_AUTH_TOKEN only (no apiKeyHelper): Claude Code
-//    treats the helper as the preferred source for x-api-key, and with no
-//    helper present it sends ANTHROPIC_AUTH_TOKEN as a Bearer token instead.
+// •  default — a fixed `echo <key>` helper for shell-safe keys. Claude Code
+//    resolves the helper and sends the result as `x-api-key`. The helper is
+//    executed by the OS shell, so only a strict key charset is accepted here;
+//    anything else falls back to ANTHROPIC_AUTH_TOKEN (no shell involvement).
+// •  bearerAuth — TokenRouter-style gateways reject `x-api-key` and demand
+//    `Authorization: Bearer <key>`. ANTHROPIC_AUTH_TOKEN is used directly.
+const SHELL_SAFE_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._~+/=-]{0,255}$/;
+
 export class ClaudeCodeAdapter extends ClientAdapter {
   buildConfig(provider, baseUrl, model, apiKey) {
     const ccBase = (baseUrl || '').replace(/\/v1\/?$/, '/').replace(/\/v1beta\/?$/, '/');
-    if (provider && provider.bearerAuth) {
-      return {
-        env: {
-          ANTHROPIC_BASE_URL: ccBase,
-          ANTHROPIC_MODEL: model,
-          ANTHROPIC_AUTH_TOKEN: apiKey,
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-        },
-        ...(model && { model }),
-      };
-    }
+    const authToken = {
+      env: {
+        ANTHROPIC_BASE_URL: ccBase,
+        ANTHROPIC_MODEL: model,
+        ANTHROPIC_AUTH_TOKEN: apiKey,
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      },
+      ...(model && { model }),
+    };
+    if (provider && provider.bearerAuth) return authToken;
+    if (!SHELL_SAFE_KEY_RE.test(String(apiKey || ''))) return authToken;
     return {
       env: {
         ANTHROPIC_BASE_URL: ccBase,

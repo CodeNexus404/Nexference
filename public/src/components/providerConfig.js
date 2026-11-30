@@ -48,7 +48,17 @@ export function openProviderConfig(providerId) {
 
   const key = Storage.getKey(providerId) || '';
   const model = Storage.getModel(providerId) || '';
-  const baseVal = provider.hasCustomUrl ? (workspace.customUrl || provider.baseUrl || '') : (provider.baseUrl || '');
+  const baseVal = provider.hasCustomUrl
+    ? (Storage.getBaseUrl(providerId) || workspace.customUrl || provider.baseUrl || '')
+    : (provider.baseUrl || '');
+  // One persistence path for every edited base URL: keep the in-memory mirror in
+  // sync with the allowlisted gw_baseurl_<id> key used by export/restore.
+  const persistBaseUrl = (val) => {
+    const url = String(val || '').trim();
+    workspace.customUrl = url;
+    if (url) Storage.setBaseUrl(providerId, url);
+    else Storage.removeBaseUrl(providerId);
+  };
 
   const HISTORY_KEY = 'nexference_custom_gateway_history_v1';
   const readHistory = () => { try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); } catch { return []; } };
@@ -185,11 +195,11 @@ export function openProviderConfig(providerId) {
         const baseUrlInput = cpField(b, 'base-url', providerId);
         const syncGwState = () => {
           workspace.customFormat = currentGwFormat;
-          if (baseUrlInput) workspace.customUrl = baseUrlInput.value;
+          if (baseUrlInput) persistBaseUrl(baseUrlInput.value);
           Storage.setModel(providerId, (cpField(b, 'model', providerId)?.value || '').trim());
           Storage.setKey(providerId, keyInput.value || '');
         };
-        baseUrlInput?.addEventListener('input', () => { workspace.customUrl = baseUrlInput.value; });
+        baseUrlInput?.addEventListener('input', () => persistBaseUrl(baseUrlInput.value));
         b.querySelectorAll('[data-gw-type]').forEach(btn => {
           btn.addEventListener('click', () => {
             currentGwFormat = Storage.setCustomFormat(btn.dataset.gwType === 'openai' ? 'openai' : 'anthropic');
@@ -229,7 +239,7 @@ export function openProviderConfig(providerId) {
             if (!h) return;
             currentGwFormat = Storage.setCustomFormat((h.format === 'openai' || h.format === 'openai-compatible') ? 'openai' : 'anthropic');
             workspace.customFormat = currentGwFormat;
-            if (baseUrlInput) { baseUrlInput.value = h.baseUrl || ''; workspace.customUrl = baseUrlInput.value; }
+            if (baseUrlInput) { baseUrlInput.value = h.baseUrl || ''; persistBaseUrl(baseUrlInput.value); }
             if (h.model) { Storage.setModel(providerId, h.model); const m = cpField(b, 'model', providerId); if (m) m.value = h.model; }
             b.querySelectorAll('[data-gw-type]').forEach(x => x.classList.toggle('is-on', x.dataset.gwType === currentGwFormat));
             const pbtn = b.querySelector('[data-act="proxy"]');
@@ -291,7 +301,7 @@ export function openProviderConfig(providerId) {
         const getProxyProvider = () => {
           if (isCustomGateway) {
             const fmt = (workspace.customFormat || 'anthropic').toLowerCase() === 'openai' ? 'openai' : 'anthropic';
-            const baseUrl = (cpField(b, 'base-url', providerId)?.value || workspace.customUrl || '').trim();
+            const baseUrl = (cpField(b, 'base-url', providerId)?.value || Storage.getBaseUrl(providerId) || workspace.customUrl || '').trim();
             return { identity: { name: provider.name }, name: provider.name, api: { baseUrl, format: fmt } };
           }
           return { identity: { name: provider.name }, name: provider.name, api: { baseUrl: proxyBaseUrl || provider.baseUrl, format: proxyFormat || provider.format } };
@@ -353,7 +363,7 @@ export function openProviderConfig(providerId) {
           : (provider.baseUrl || '');
         // Persist custom gateway state
         if (isCustomGateway) {
-          workspace.customUrl = (cpField(b, 'base-url', providerId)?.value || '').trim();
+          persistBaseUrl(baseUrl);
           // save history snapshot
           try {
             pushHistory({ format: workspace.customFormat || 'anthropic', baseUrl: workspace.customUrl, model });

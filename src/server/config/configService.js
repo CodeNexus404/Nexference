@@ -3,6 +3,24 @@ import { getExternalChange } from './configWatcher.js';
 import { listBackups } from './backupStore.js';
 import { allTests } from './credentialsStore.js';
 
+const SENSITIVE_KEY_RE = /(?:api[_-]?key|token|secret|password|passwd|credential|authorization|auth|session|helper)/i;
+const MASKED = '•••••••• (hidden)';
+
+// API responses never carry raw credentials. The UI does its own masking for
+// display, but masking at the boundary also protects against other same-origin
+// consumers of these read endpoints.
+export function maskConfigForApi(value) {
+  if (Array.isArray(value)) return value.map(maskConfigForApi);
+  if (!value || typeof value !== 'object') return value;
+  const out = {};
+  for (const [key, child] of Object.entries(value)) {
+    if (key === 'apiKeyHelper') out[key] = child ? MASKED : child;
+    else if (SENSITIVE_KEY_RE.test(key)) out[key] = typeof child === 'string' ? (child ? MASKED : child) : maskConfigForApi(child);
+    else out[key] = maskConfigForApi(child);
+  }
+  return out;
+}
+
 // ═══════════════════════════════════════════════════════════════
 //  Config service — the orchestration layer the routes talk to. Aggregates the
 //  on-disk status, the file watcher's external-change signal, the backup list,

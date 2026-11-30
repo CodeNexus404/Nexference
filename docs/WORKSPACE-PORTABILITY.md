@@ -21,6 +21,7 @@ Workspace Portability lets you export selected workspace data to a JSON file and
 | Custom provider metadata and safe model lists | No | Yes |
 | Adopted provider metadata and safe model lists | No | Yes |
 | Allowlisted gateway settings | No | Yes |
+| Provider-card logo setting | No | Yes |
 | Provider and model references inside profiles | Yes | Yes |
 
 ### What is intentionally excluded
@@ -34,6 +35,7 @@ Workspace portability does not transfer:
 - Cookies and browser credentials.
 - Absolute filesystem paths.
 - Runtime state and execution history.
+- Arbitrary `data:` payloads. Only an allowlisted image data URL inside a provider's `logo.url` is portable.
 - Provider data that fails strict validation or contains secret-shaped fields.
 
 Credentials are not restored by workspace import. After importing, configure credentials separately in the target environment.
@@ -57,6 +59,10 @@ Profiles are also available from **Configuration → Profiles**.
 The download is named `nexference-workspace-backup-YYYY-MM-DD.json`. A second export on the same day uses the same filename, so rename it if you need to keep both copies.
 
 The export summary explains what was included and how many records were excluded as unsupported or unsafe. Export is read-only: it does not change your providers, gateway settings, or profiles.
+
+Provider-card logo choices are exported with the provider record using exactly one of three values: `website` (**Fetch from URL**), `file` (**Upload file**), or `initials` (**Use initials**). An uploaded image is exported only as an allowlisted base64 image data URL in `logo.url`; unsafe `data:` payloads and oversized or unsupported image types are omitted and reported in the exclusions. Older records without an explicit logo choice are exported as `website` unless their stored source identifies an uploaded file or generated initials, so the backup remains portable.
+
+**Keep current** is available only as an edit-screen action when you do not want to change a logo. It is not a fourth logo setting and is never exported or imported.
 
 To store profiles separately:
 
@@ -86,6 +92,8 @@ A single profile is saved as `nexference-profile-<id>.json`. A bundle is saved a
 During confirmation, Nexference first imports providers through the secure backend endpoint. Only then does it restore gateway settings and save profiles. The final summary reports provider, gateway, and profile outcomes separately.
 
 Imported profiles are saved only. They are not automatically applied.
+
+The same three logo choices are restored on import: `website` (**Fetch from URL**), `file` (**Upload file**), and `initials` (**Use initials**). Import validates the choice and the safe logo URL before writing a custom or adopted provider. If an older backup has no explicit `logo.mode`, Nexference derives it from `logo.source` (`upload` → `file`; `generated` or `fallback` → `initials`) and otherwise uses `website`. The provider edit screen then opens with the restored choice selected. No API key or other credential from a backup is used to fetch a logo.
 
 ## D. Understanding import modes
 
@@ -195,6 +203,10 @@ Yes. Provider, gateway, and profile references are remapped to the generated IDs
 ### Does importing automatically apply a profile?
 
 No. Profiles are saved only. You must apply a profile through the existing workflow if you want to use it.
+
+### Are provider-card logo settings included?
+
+Yes. Each custom or adopted provider stores one of exactly three choices—**Fetch from URL**, **Upload file**, or **Use initials**—and the workspace backup exports and imports that same choice. Safe uploaded image data URLs are preserved; unsafe data URLs are not. **Keep current** is only an edit action and is not stored in a backup.
 
 ### Can I undo an import?
 

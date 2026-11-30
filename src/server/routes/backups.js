@@ -1,5 +1,6 @@
 import { listBackups, readBackup, restoreBackup, deleteBackup, deleteBackups } from '../config/backupStore.js';
 import { BACKUP_DIR } from '../config/settingsStore.js';
+import { maskConfigForApi } from '../config/configService.js';
 import { recordActivity } from '../activity/activityService.js';
 
 // ═══════════════════════════════════════════════════════════════
@@ -22,7 +23,7 @@ export function registerBackupRoutes(app) {
     try {
       const cfg = readBackup(req.params.id);
       if (!cfg) return res.status(404).json({ error: 'backup not found' });
-      res.json({ id: req.params.id, config: cfg });
+      res.json({ id: req.params.id, config: maskConfigForApi(cfg) });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -33,7 +34,7 @@ export function registerBackupRoutes(app) {
     try {
       const result = restoreBackup(req.params.id);
       recordActivity('backup', 'restore', 'success', `Backup ${req.params.id} restored`, { backupId: req.params.id });
-      res.json(result);
+      res.json({ success: result.success, restored: result.restored, safetyBackup: result.safetyBackup });
     } catch (err) {
       recordActivity('backup', 'restore', 'error', `Backup restore failed: ${err.message}`);
       res.status(500).json({ error: err.message });

@@ -25,6 +25,7 @@ import {
   tokenize, normalizeName, domainOf, siteKey, makeId, identitySignals, inferCategory, matchDuplicates,
 } from './normalization.js';
 import { resolveLogo, candidateLogoUrls, validateLogoUrl } from './logoResolver.js';
+import { safeFetch } from '../../utils/urlPolicy.js';
 import { createStructuredRegistrySource } from './sources/structuredRegistrySource.js';
 import { createOpenRouterSource } from '../sources/openRouterSource.js';
 import { createHuggingFaceSource } from '../sources/huggingFaceSource.js';
@@ -139,10 +140,10 @@ async function resolveLogoLive(entry) {
     try {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), LOGO_VERIFY_MS);
-      const r = await fetch(c.url, { method: 'GET', redirect: 'follow', signal: ctrl.signal });
+      // safeFetch revalidates every redirect hop against the shared URL policy.
+      const r = await safeFetch(c.url, { method: 'GET', signal: ctrl.signal }, { requireHttps: true });
       clearTimeout(timer);
       if (!r.ok) continue;
-      if (r.url && !validateLogoUrl(r.url).ok) continue; // redirected to unsafe host
       const ct = r.headers.get('content-type') || '';
       if (!/^image\//i.test(ct)) continue;
       await r.arrayBuffer().then((b) => b.byteLength); // confirm body is readable
@@ -698,9 +699,8 @@ async function checkReachable(url) {
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 5000);
-    const r = await fetch(url, { method: 'GET', redirect: 'follow', signal: ctrl.signal });
+    const r = await safeFetch(url, { method: 'GET', signal: ctrl.signal }, { requireHttps: true });
     clearTimeout(t);
-    if (r.url && !validateLogoUrl(r.url).ok) return false; // redirected to unsafe host
     return r.ok || r.status === 405 || r.status === 403; // 403/405 still means host exists
   } catch {
     return false;

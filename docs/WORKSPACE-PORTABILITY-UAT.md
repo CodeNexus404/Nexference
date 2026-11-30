@@ -17,7 +17,7 @@ Allowed statuses: `PASS`, `FAIL`, `NOT RUN`.
   3. Review the **Export workspace** preview and counts.
   4. Select **Download JSON**.
   5. Open the downloaded `nexference-workspace-backup-YYYY-MM-DD.json` file.
-- **Expected result:** The file is valid JSON with format `nexference-workspace-backup` and schema version `1`. Custom provider metadata and safe model lists are present. No API keys, proxy tokens, environment secrets, or absolute paths are present. The summary matches the preview counts.
+- **Expected result:** The file is valid JSON with format `nexference-workspace-backup` and schema version `1`. Custom provider metadata, safe model lists, and each provider's logo setting (`website` / fetch from URL, `file` / upload file, or `initials` / use initials) are present. No API keys, proxy tokens, environment secrets, absolute paths, or unsafe `data:` payloads are present. The summary matches the preview counts.
 - **Actual result:** ____________________
 - **Status:** NOT RUN
 - **Notes:** ____________________
@@ -152,6 +152,19 @@ Allowed statuses: `PASS`, `FAIL`, `NOT RUN`.
 - **Status:** NOT RUN
 - **Notes:** ____________________
 
+## UAT-11b — Reject an unsafe logo payload
+
+- **Preconditions:** A text file based on a valid workspace backup is available, with a provider `logo.url` changed to an unsafe payload such as `data:text/html;base64,PHNjcmlwdD4=`.
+- **Steps:**
+  1. Open **Settings → Workspace Backup**.
+  2. Select **Import Workspace** and choose the modified file.
+  3. Observe the validation error.
+  4. Recheck workspace provider records after the error.
+- **Expected result:** The import is rejected with an unsafe-URL/validation error. No provider record is written and no browser storage changes. Safe uploaded image data URLs in `logo.url` are not affected by this rejection.
+- **Actual result:** ____________________
+- **Status:** NOT RUN
+- **Notes:** ____________________
+
 ## UAT-12 — Interrupt an import and reload
 
 - **Preconditions:** A controlled test environment is available where an import can be interrupted after the journal is created, for example by closing the tab or reloading during the operation. Use a test backup large enough to make this practical.
@@ -226,6 +239,20 @@ Allowed statuses: `PASS`, `FAIL`, `NOT RUN`.
   3. Attempt **Retry Recovery** or **Roll Back** if offered.
   4. Inspect browser data afterward.
 - **Expected result:** Destructive recovery fails closed. No snapshots are restored and no journal entry is committed by the failed action. A generic failure message with a code such as `RECOVERY_LOCK_UNAVAILABLE` or `RECOVERY_LOCK_BUSY` may be shown.
+- **Actual result:** ____________________
+- **Status:** NOT RUN
+- **Notes:** ____________________
+
+## UAT-18 — Round-trip all three provider-card logo settings
+
+- **Preconditions:** The source test workspace has at least three custom providers using **Fetch from URL**, **Upload file** (an allowlisted image), and **Use initials**. The target test workspace does not contain those provider IDs.
+- **Steps:**
+  1. Export the source workspace and inspect each provider's `logo` object.
+  2. Confirm the three choices appear as `website`, `file`, and `initials`, with no fourth `keep` setting.
+  3. Import the backup into the target workspace.
+  4. Inspect the imported provider records through the API or edit screen.
+  5. Open each imported custom provider's edit screen and observe the preselected logo option.
+- **Expected result:** All three choices and their safe logo values are restored exactly. An uploaded image remains an allowlisted base64 image URL only in `logo.url`; the initials provider has no logo URL. Each edit screen preselects the same restored choice. No credential is restored or used to fetch a logo.
 - **Actual result:** ____________________
 - **Status:** NOT RUN
 - **Notes:** ____________________

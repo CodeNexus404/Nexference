@@ -442,9 +442,11 @@ export function openWorkflow(opts = {}) {
         (async () => {
           const ms = () => ((Date.now() - startedAt) / 1000).toFixed(1);
           try {
-            const qs = new URLSearchParams({ url, key, format: provider.format || 'anthropic' });
-            qs.set('model', model);
-            const res = await fetch(`/api/test?${qs.toString()}`);
+            const res = await fetch('/api/test', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ url, key, format: provider.format || 'anthropic', model }),
+            });
             const result = await res.json();
             if (result.status && result.status >= 200 && result.status < 300) {
               if (out) { out.className = 'wf-mb-out ok'; out.textContent = `✓ Connection OK · ${ms()}s`; }

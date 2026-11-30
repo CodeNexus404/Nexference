@@ -16,6 +16,7 @@ import { recordChange, CHANGE_TYPES } from '../providerChangeStore.js';
 import { recordActivity } from '../../activity/activityService.js';
 import { getProviderAdapter } from '../providerAdapter.js';
 import { fetchCustomProviderModelsList } from '../custom/customModelFetch.js';
+import { validateOutboundUrl } from '../../utils/urlPolicy.js';
 import {
   loadDynamicProviders, getDynamicProvider, findByEcosystemId, upsertDynamicProvider,
   setDynamicProviderStatus, removeDynamicProvider,
@@ -244,10 +245,9 @@ export function createDynamicFromEcosystem(ecoId) {
   };
 }
 
-const isValidHttpUrl = (s) => {
-  if (!s || typeof s !== 'string') return false;
-  try { const u = new URL(s); return u.protocol === 'https:' || u.protocol === 'http:'; } catch { return false; }
-};
+// Stored base URLs may intentionally point at a local runtime, but must still
+// obey the shared structural policy (no userinfo, obfuscated IP, or bad scheme).
+const isValidHttpUrl = (s) => validateOutboundUrl(s, { allowPrivate: true }).ok;
 
 // User edit of an adopted provider's configuration. Persists ONLY non-secret
 // fields from the client (name/website/description/baseUrl/format) into the
@@ -453,6 +453,10 @@ export async function testDynamicConnection(id, { key, model, baseUrl } = {}) {
   const url = baseUrl || rec.integration.baseUrl;
   if (!url) return { status: 0, error: 'no-base-url', message: 'No known endpoint; supply a base URL to test your instance.' };
   if (!key) return { status: 0, error: 'missing-key' };
+  // A caller-supplied override is untrusted even when the stored endpoint may
+  // legitimately be a local runtime. Validate it with the public policy.
+  const checked = validateOutboundUrl(url, { allowPrivate: !baseUrl });
+  if (!checked.ok) return { status: 0, error: 'unsafe-url', message: 'Destination URL is not allowed.' };
 
   try {
     const adapter = getProviderAdapter({ format: rec.integration.adapterType });
@@ -465,7 +469,11 @@ export async function testDynamicConnection(id, { key, model, baseUrl } = {}) {
     upsertDynamicProvider(rec);
     return { status: result.status, body: result.body, tested: rec.integration.status === 'tested' };
   } catch (err) {
-    return { status: 0, error: err.message };
+    return {
+      status: 0,
+      error: err?.code === 'UNSAFE_URL' ? 'unsafe-url' : 'connection-failed',
+      message: err?.code === 'UNSAFE_URL' ? 'Destination URL is not allowed.' : 'Connection test failed.',
+    };
   }
 }
 

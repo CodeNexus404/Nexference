@@ -15,6 +15,7 @@ import { getAllCustomProviders, getCustomUnifiedProvider } from '../providers/cu
 import { scrapeFavicon } from '../providers/custom/customLogoResolver.js';
 import { getProviderAdapter } from '../providers/providerAdapter.js';
 import { recordActivity } from '../activity/activityService.js';
+import { safeFetch, validateOutboundUrl } from '../utils/urlPolicy.js';
 
 export function registerCustomProviderRoutes(app) {
   // Scrape favicon URL from a website. With `?format=data`, also fetch the image
@@ -24,7 +25,8 @@ export function registerCustomProviderRoutes(app) {
   app.get('/api/custom-providers/favicon', async (req, res) => {
     const { url, format } = req.query;
     if (!url) return res.status(400).json({ error: 'url parameter required.' });
-    try { new URL(url); } catch { return res.status(400).json({ error: 'Invalid URL.' }); }
+    const checked = validateOutboundUrl(url, { requireHttps: true });
+    if (!checked.ok) return res.status(400).json({ error: 'Destination URL is not allowed.', reason: checked.reason });
     res.json(await scrapeFavicon(url, { data: format === 'data' }));
   });
 
@@ -32,11 +34,12 @@ export function registerCustomProviderRoutes(app) {
   app.get('/api/custom-providers/scrape-models', async (req, res) => {
     const { url } = req.query;
     if (!url) return res.status(400).json({ error: 'url parameter required.' });
-    try { new URL(url); } catch { return res.status(400).json({ error: 'Invalid URL.' }); }
+    const checked = validateOutboundUrl(url, { requireHttps: true });
+    if (!checked.ok) return res.status(400).json({ error: 'Destination URL is not allowed.', reason: checked.reason });
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 8000);
-      const resp = await fetch(url, {
+      const resp = await safeFetch(url, {
         signal: controller.signal,
         headers: { 'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36' },
       });
@@ -83,7 +86,7 @@ export function registerCustomProviderRoutes(app) {
 
       res.json({ ok: true, models: modelList, count: modelList.length });
     } catch (err) {
-      res.json({ ok: false, models: [], reason: err.message?.slice(0, 200) || 'Scrape failed.' });
+      res.json({ ok: false, models: [], reason: err?.code === 'UNSAFE_URL' ? 'Destination URL is not allowed.' : (err.message?.slice(0, 200) || 'Scrape failed.') });
     }
   });
 
@@ -173,23 +176,31 @@ export function registerCustomProviderRoutes(app) {
   // transient key → keyless /api/pricing → strict website scrape). Shared
   // logic lives in customModelFetch.js so the startup background fetch and
   // this route can never drift apart. The key is request-scoped, never stored.
-  app.get('/api/custom-providers/:id/fetch-models', async (req, res) => {
+  const fetchModelsHandler = async (req, res) => {
     const rec = getCustomProvider(req.params.id);
     if (!rec) return res.status(404).json({ error: 'Custom provider not found.' });
 
-    const transientKey = (typeof req.query.key === 'string' && req.query.key) || '';
-    const { fetchCustomProviderModelsList } = await import('../providers/custom/customModelFetch.js');
-    const result = await fetchCustomProviderModelsList(rec, transientKey);
+    // Prefer a request header/body so transient keys never appear in URLs/logs.
+    // The legacy query form remains accepted for existing callers.
+    const transientKey = String(req.get('x-nexference-key') || req.body?.key || (typeof req.query.key === 'string' ? req.query.key : '') || '');
+    try {
+      const { fetchCustomProviderModelsList } = await import('../providers/custom/customModelFetch.js');
+      const result = await fetchCustomProviderModelsList(rec, transientKey);
 
-    if (result.ok && result.models.length) {
-      rec.modelSupport = { status: 'verified', models: result.models, count: result.models.length };
-      rec.integration = { status: 'metadata-only' };
-      const { upsertCustomProvider } = await import('../providers/custom/customProviderStore.js');
-      upsertCustomProvider(rec);
-      return res.json({ ok: true, models: result.models, count: result.models.length, source: result.source });
+      if (result.ok && result.models.length) {
+        rec.modelSupport = { status: 'verified', models: result.models, count: result.models.length };
+        rec.integration = { status: 'metadata-only' };
+        const { upsertCustomProvider } = await import('../providers/custom/customProviderStore.js');
+        upsertCustomProvider(rec);
+        return res.json({ ok: true, models: result.models, count: result.models.length, source: result.source });
+      }
+      res.json({ ok: false, models: [], reason: result.reason || 'No models found.' });
+    } catch {
+      res.json({ ok: false, models: [], reason: 'Model list could not be loaded.' });
     }
-    res.json({ ok: false, models: [], reason: result.reason || 'No models found.' });
-  });
+  };
+  app.get('/api/custom-providers/:id/fetch-models', fetchModelsHandler);
+  app.post('/api/custom-providers/:id/fetch-models', fetchModelsHandler);
 
   // Test connection (transient credentials only — never persisted)
   app.post('/api/custom-providers/:id/test', async (req, res) => {
@@ -217,7 +228,7 @@ export function registerCustomProviderRoutes(app) {
 
       res.json({ ok, status: result.status, body: result.body?.slice(0, 200) || null });
     } catch (err) {
-      res.json({ supported: false, reason: err.message?.slice(0, 200) || 'Connection test failed.' });
+      res.json({ supported: false, reason: err?.code === 'UNSAFE_URL' ? 'Destination URL is not allowed.' : (err.message?.slice(0, 200) || 'Connection test failed.') });
     }
   });
 

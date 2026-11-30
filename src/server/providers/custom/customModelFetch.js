@@ -30,6 +30,7 @@
 // ═══════════════════════════════════════════════════════════════
 
 import { FREE_NAME_RE, normalizePricing } from '../modelClassifier.js';
+import { safeFetch } from '../../utils/urlPolicy.js';
 
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 
@@ -39,10 +40,10 @@ const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (
 // models purely by this convention with no pricing to classify from.
 const FREE_ID = FREE_NAME_RE;
 
-function timeoutFetch(url, { headers = {}, ms = 10000 } = {}) {
+function timeoutFetch(url, { headers = {}, ms = 10000, allowPrivate = false } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
-  return fetch(url, { headers, signal: controller.signal })
+  return safeFetch(url, { headers, signal: controller.signal }, { allowPrivate })
     .finally(() => clearTimeout(timer));
 }
 
@@ -67,7 +68,9 @@ async function tryOfficialApi(rec, key) {
       endpoint = `${base}models`;
       if (key) headers['Authorization'] = `Bearer ${key}`;
     }
-    const resp = await timeoutFetch(endpoint, { headers });
+    // A stored provider base URL may be an intentionally local runtime. Website
+    // scrape tiers below remain public-only.
+    const resp = await timeoutFetch(endpoint, { headers, allowPrivate: true });
     if (!resp.ok) return null;
     const data = await resp.json().catch(() => null);
     const list = data?.data || data?.models || data?.results || data?.model_list || (Array.isArray(data) ? data : []);

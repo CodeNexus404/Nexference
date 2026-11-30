@@ -24,7 +24,9 @@ function integrationBadge(level) {
 }
 function logoHtml(p) {
   if (p.logo && p.logo.url && p.logo.source && p.logo.source !== 'fallback') {
-    const src = '/api/ecosystem/logo?url=' + encodeURIComponent(p.logo.url);
+    const src = p.logo.url.startsWith('data:')
+      ? p.logo.url
+      : '/api/ecosystem/logo?url=' + encodeURIComponent(p.logo.url);
     return `<img class="pc-logo-sm" src="${esc(src)}" alt="" loading="lazy" onerror="this.outerHTML='<div class=&quot;pc-logo-sm&quot;>' + ${jsString(initials(p.name))} + '</div>'" />`;
   }
   return `<div class="pc-logo-sm">${esc(initials(p.name))}</div>`;

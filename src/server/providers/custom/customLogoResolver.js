@@ -5,6 +5,8 @@
 // then <link rel=icon> in the HTML, then /favicon.ico. HTTPS only. Returns a
 // base64 data URL so the card renders it inline with no proxy round-trip.
 
+import { safeFetch } from '../../utils/urlPolicy.js';
+
 const MAX_FAVICON_BYTES = 2 * 1024 * 1024;
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36';
 
@@ -47,7 +49,7 @@ export function faviconDataUrl(href) {
       try {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 5000);
-        const resp = await fetch(href, { method: 'GET', redirect: 'follow', signal: ctrl.signal });
+        const resp = await safeFetch(href, { method: 'GET', signal: ctrl.signal }, { requireHttps: true });
         clearTimeout(timer);
         if (!resp.ok) return resolve(null);
         const ct = resp.headers.get('content-type') || '';
@@ -72,7 +74,7 @@ export async function scrapeFavicon(url, { data = false } = {}) {
     try {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 8000);
-      const resp = await fetch(origin, { signal: ctrl.signal, headers: { 'user-agent': UA } });
+      const resp = await safeFetch(origin, { signal: ctrl.signal, headers: { 'user-agent': UA } }, { requireHttps: true });
       clearTimeout(timer);
       // API gateways often serve a 404 HTML error page with no favicon —
       // skip to the next candidate origin (e.g. the bare domain).

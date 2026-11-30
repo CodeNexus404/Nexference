@@ -10,20 +10,14 @@
 // avatar).
 
 import { LOGO_SOURCE } from './constants.js';
+import { safeFetch, validateOutboundUrl } from '../../utils/urlPolicy.js';
 
-const PRIVATE_RE = /(^|\.)(localhost|internal|local|example|test)$|^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/i;
 const MAX_BYTES = 600 * 1024;
 const FETCH_TIMEOUT_MS = 6000;
 
 // Returns { ok, reason } — https only, no scheme tricks, no local/private hosts.
 export function validateLogoUrl(url) {
-  if (!url || typeof url !== 'string') return { ok: false, reason: 'empty' };
-  let u;
-  try { u = new URL(url); } catch { return { ok: false, reason: 'invalid-url' }; }
-  if (u.protocol !== 'https:') return { ok: false, reason: 'only-https-allowed' };
-  if (/^(javascript|data|file|blob):/i.test(u.protocol)) return { ok: false, reason: 'unsafe-scheme' };
-  if (PRIVATE_RE.test(u.hostname)) return { ok: false, reason: 'private-host' };
-  return { ok: true };
+  return validateOutboundUrl(url, { requireHttps: true });
 }
 
 function safeHost(url) {
@@ -112,11 +106,10 @@ export async function proxyLogo(rawUrl) {
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
-    const resp = await fetch(rawUrl, { method: 'GET', redirect: 'follow', signal: ctrl.signal });
+    // safeFetch applies the URL policy to every redirect hop, so a public host
+    // cannot bounce this proxy into an internal address.
+    const resp = await safeFetch(rawUrl, { method: 'GET', signal: ctrl.signal }, { requireHttps: true });
     clearTimeout(timer);
-    // Validate the FINAL url after any redirects — never reflect a redirect to an
-    // unsafe host back to the browser.
-    if (resp.url && !validateLogoUrl(resp.url).ok) return { ok: false, status: 400, reason: 'unsafe-redirect' };
     if (!resp.ok) return { ok: false, status: 502, reason: `upstream-${resp.status}` };
     const ct = resp.headers.get('content-type') || '';
     if (!/^image\//i.test(ct)) return { ok: false, status: 415, reason: 'not-image' };

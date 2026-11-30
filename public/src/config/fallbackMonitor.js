@@ -76,11 +76,13 @@ export function buildTargets(clientId) {
     if (needsProxy(p)) return probeViaProxyUrl(p, target.model);
     const url = p.baseUrl || '';
   if (!url) return { ok: false, reason: 'no-url', raw: 'Provider has no base URL.' };
-  const qs = new URLSearchParams({ url, key, format: p.format || 'anthropic' });
-  qs.set('model', target.model || '');
   const startedAt = Date.now();
   try {
-    const res = await fetch(`/api/test?${qs.toString()}`);
+    const res = await fetch('/api/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, key, format: p.format || 'anthropic', model: target.model || '' }),
+    });
     const j = await res.json().catch(() => ({}));
     const ok = !!(j && j.status != null && j.status >= 200 && j.status < 300);
     if (ok) return { ok: true, ms: Date.now() - startedAt };
@@ -123,13 +125,13 @@ export function buildTargets(clientId) {
     const c = claudeCodeCompatibility(provider);
     const base = c.proxyBaseUrl || provider.baseUrl || '';
     if (!base) return { ok: false, reason: 'no-url', raw: 'Provider has no base URL.' };
-    const qs = new URLSearchParams({
-      url: base, key: Storage.getKey(provider.id) || '', format: c.proxyFormat || 'openai',
-    });
-    if (model) qs.set('model', model);
     const startedAt = Date.now();
     try {
-      const res = await fetch(`/api/test?${qs.toString()}`);
+      const res = await fetch('/api/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: base, key: Storage.getKey(provider.id) || '', format: c.proxyFormat || 'openai', ...(model ? { model } : {}) }),
+      });
       const j = await res.json().catch(() => ({}));
       const ok = !!(j && j.status != null && j.status >= 200 && j.status < 300);
       if (ok) return { ok: true, ms: Date.now() - startedAt };

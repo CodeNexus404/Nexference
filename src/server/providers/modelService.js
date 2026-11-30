@@ -2,6 +2,7 @@ import { norm } from '../utils/index.js';
 import { PROVIDERS, STATIC_MODELS, PROVIDER_SITES, SCRAPE_PARSERS } from './registry.js';
 import { modelCache, FETCH_TIMEOUT } from './modelCache.js';
 import { normalizePricing } from './modelClassifier.js';
+import { safeFetch } from '../utils/urlPolicy.js';
 
 // ═══════════════════════════════════════════════════════════════
 //  Model fetch service — resolves a provider's model list through a
@@ -39,7 +40,7 @@ async function fetchModelsForProvider(provider, key = '') {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT);
     headers['user-agent'] = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
-    const r = await fetch(endpoint, { headers, signal: controller.signal });
+    const r = await safeFetch(endpoint, { headers, signal: controller.signal });
     clearTimeout(timeout);
     const text = await r.text();
 

@@ -1,4 +1,5 @@
 import { norm } from '../utils/index.js';
+import { safeFetch, validateOutboundUrl } from '../utils/urlPolicy.js';
 import { PROVIDERS } from '../providers/registry.js';
 import { modelCache } from '../providers/modelCache.js';
 import { fetchModelsForProvider } from '../providers/modelService.js';
@@ -191,6 +192,8 @@ export function registerModelRoutes(app) {
   // ─── GET live model list from a provider (server-side proxy → no CORS) ───
   async function liveProxy(req, res) {
     const { url, key, format = 'openai' } = req.query;
+    const checked = validateOutboundUrl(url);
+    if (!checked.ok) return res.json({ ok: false, error: 'Destination URL is not allowed.', reason: checked.reason });
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 12000);
@@ -213,7 +216,7 @@ export function registerModelRoutes(app) {
         if (key) headers['Authorization'] = `Bearer ${key}`;
       }
 
-      const r = await fetch(endpoint, { headers, signal: controller.signal });
+      const r = await safeFetch(endpoint, { headers, signal: controller.signal });
       clearTimeout(timeout);
       const text = await r.text();
 
@@ -259,7 +262,7 @@ export function registerModelRoutes(app) {
 
       res.json({ ok: true, count: models.length, models });
     } catch (err) {
-      res.json({ ok: false, error: err.message });
+      res.json({ ok: false, error: err?.code === 'UNSAFE_URL' ? 'Destination URL is not allowed.' : 'Provider model list could not be loaded.' });
     }
   }
 }

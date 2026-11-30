@@ -19,7 +19,10 @@ export function toCustomUnified(rec) {
     registryType: 'custom',
     sub: rec.identity?.website ? (() => { try { return new URL(rec.identity.website).hostname; } catch { return rec.identity.website; } })() : null,
     website: rec.identity?.website || null,
+    // `logo` stays a URL string for card rendering. `logoSettings` carries the
+    // explicit three-option choice so workspace export can round-trip it.
     logo: rec.logo?.url || null,
+    logoSettings: rec.logo && typeof rec.logo === 'object' ? rec.logo : null,
     accent: '#6366f1',
     glow: 'rgba(99,102,241,.18)',
     format: rec.api?.format || 'unknown',

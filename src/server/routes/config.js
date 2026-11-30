@@ -1,5 +1,5 @@
-import { readSettings, readSettingsRaw, writeSettings, openFolder, SETTINGS_PATH } from '../config/settingsStore.js';
-import { getConfigStatus } from '../config/configService.js';
+import { readSettings, writeSettings, openFolder, SETTINGS_PATH } from '../config/settingsStore.js';
+import { getConfigStatus, maskConfigForApi } from '../config/configService.js';
 import { subscribe } from '../config/configWatcher.js';
 import { diffConfigs } from '../config/configService.js';
 import { checkCompatibility } from '../clients/compatibilityService.js';
@@ -16,7 +16,7 @@ export function registerConfigRoutes(app) {
   app.get('/api/config', (req, res) => {
     try {
       const config = readSettings();
-      res.json({ config, path: SETTINGS_PATH, raw: readSettingsRaw() });
+      res.json({ config: maskConfigForApi(config), path: SETTINGS_PATH });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -77,7 +77,7 @@ export function registerConfigRoutes(app) {
       recordActivity('config', 'apply', 'success', 'Claude Code configuration applied', {
         path: SETTINGS_PATH, backupId: result.backupId,
       });
-      res.json({ success: true, path: SETTINGS_PATH, config: result.merged, backupPath: result.backupPath, verified: true });
+      res.json({ success: true, path: SETTINGS_PATH, backupPath: result.backupPath, verified: true });
     } catch (err) {
       recordActivity('config', 'apply', 'error', `Configuration apply failed: ${err.message}`);
       res.status(500).json({ error: err.message });
@@ -91,7 +91,7 @@ export function registerConfigRoutes(app) {
       if (!config || typeof config !== 'object' || Array.isArray(config)) return res.status(400).json({ error: 'Missing config' });
       if (Object.keys(config).length === 0) return res.status(400).json({ error: 'Empty config rejected — refusing to overwrite the live config' });
       const result = writeSettings(config);
-      res.json({ success: true, path: SETTINGS_PATH, config: result.merged, backupPath: result.backupPath, verified: true });
+      res.json({ success: true, path: SETTINGS_PATH, backupPath: result.backupPath, verified: true });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -128,7 +128,7 @@ export function registerConfigRoutes(app) {
       const adapter = getClientAdapter(req.params.clientId);
       if (!adapter) return res.status(404).json({ error: `No config adapter for client '${req.params.clientId}'` });
       const cfg = adapter.readConfig();
-      res.json({ config: cfg, path: adapter.getConfigLocation ? adapter.getConfigLocation() : null });
+      res.json({ config: maskConfigForApi(cfg), path: adapter.getConfigLocation ? adapter.getConfigLocation() : null });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -142,7 +142,7 @@ export function registerConfigRoutes(app) {
       // Adapters expose a status() when available; fall back to a live read.
       if (adapter.status) return res.json(adapter.status());
       const cfg = adapter.readConfig();
-      res.json({ exists: cfg != null, valid: cfg != null && typeof cfg === 'object', config: cfg });
+      res.json({ exists: cfg != null, valid: cfg != null && typeof cfg === 'object', config: maskConfigForApi(cfg) });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -182,7 +182,6 @@ export function registerConfigRoutes(app) {
       res.json({
         success: true,
         path: adapter.getConfigLocation ? adapter.getConfigLocation() : null,
-        config: result?.merged ?? config,
         backupPath: result?.backupPath ?? null,
         verified: true,
       });

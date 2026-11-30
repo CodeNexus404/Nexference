@@ -103,20 +103,18 @@ export async function validateCustomProvider(data) {
 }
 
 export async function fetchCustomProviderModels(id, key = '') {
-  if (isDynamic(id)) {
-    // Adopted provider: "refresh models" re-imports the ecosystem discovery list
-    // (the truthful source for dyn records). The key is accepted for parity with
-    // the custom endpoint but never sent — dynamic models come from discovery.
-    try {
-      const qs = key ? `?key=${encodeURIComponent(key)}` : '';
-      const r = await fetch(dynUrl(id) + `/fetch-models${qs}`);
-      return r.json().catch(() => ({ ok: false, models: [] }));
-    } catch { return { ok: false, models: [] }; }
-  }
+  // Keys travel in a request header, never in the URL. Adopted providers ignore
+  // it because their models come from discovery, but the header keeps both
+  // endpoints symmetric and preserves the shared caller contract.
+  const opts = {
+    method: 'POST',
+    headers: key ? { 'x-nexference-key': key } : {},
+  };
   try {
-    // Key is transient — sent for this request only, never stored server-side.
-    const qs = key ? `?key=${encodeURIComponent(key)}` : '';
-    const r = await fetch(`${BASE}/${encodeURIComponent(id)}/fetch-models${qs}`);
+    const url = isDynamic(id)
+      ? dynUrl(id) + '/fetch-models'
+      : `${BASE}/${encodeURIComponent(id)}/fetch-models`;
+    const r = await fetch(url, opts);
     return r.json().catch(() => ({ ok: false, models: [] }));
   } catch { return { ok: false, models: [] }; }
 }

@@ -183,9 +183,8 @@ export function customProviderCard(p) {
   const hasLive = models.length > 0;
   const totalModels = hasLive ? modelCount : (intel?.models?.total ?? modelCount);
   const freeModelsN = hasLive ? freeCount : (intel?.models?.free ?? freeCount);
-  const lastChecked = intel?.source?.lastCheckedAt
-    ? relTime(intel.source.lastCheckedAt)
-    : ((p.updatedAt || p.createdAt) ? relTime(p.updatedAt || p.createdAt) : 'not checked');
+  const checkedIso = Storage.latestProviderRefreshAt(p.id, intel?.source?.lastCheckedAt || p.updatedAt || p.createdAt);
+  const lastChecked = checkedIso ? relTime(checkedIso) : 'not checked';
   // Active highlight — this provider is the one current in settings.json.
   const active = workspace.appliedProviderId === p.id;
   // Favicon rendering with graceful fallback. The /api/ecosystem/logo proxy
@@ -568,13 +567,15 @@ export function openAddCustomProviderWizard() {
             // Build logo object. When the favicon was fetched from the website it's
             // persisted as a `data:` URL so the card renders it inline and loads
             // instantly on page refresh (no re-fetch).
+            const logoMode = formData.logoChoice === 'file' ? 'file'
+              : formData.logoChoice === 'initials' ? 'initials' : 'website';
             let logo;
             if (formData.logoDataUrl) {
-              logo = { url: formData.logoDataUrl, source: formData.logoSrc || 'website', status: 'resolved' };
+              logo = { mode: logoMode, url: formData.logoDataUrl, source: formData.logoSrc || 'website', status: 'resolved' };
             } else if (formData.logoUrl) {
-              logo = { url: formData.logoUrl, source: 'website', status: 'resolved' };
+              logo = { mode: logoMode, url: formData.logoUrl, source: 'website', status: 'resolved' };
             } else {
-              logo = { url: null, source: 'generated', status: 'available' };
+              logo = { mode: logoMode, url: null, source: logoMode === 'initials' ? 'generated' : 'website', status: logoMode === 'initials' ? 'available' : 'none' };
             }
 
             const result = await cpService.createCustomProvider({
@@ -908,13 +909,14 @@ export async function openCustomProviderDetail(id) {
       // the integration section / edit dialog / config path all stay in sync.
       const baseUrlInput = body.querySelector('#cpDetailBaseUrl');
       if (baseUrlInput) {
-        // Update value from latest provider data if available
-        const latestBase = p.api?.baseUrl || Storage.getBaseUrl(id) || '';
+        // Storage is authoritative for locally edited base URLs, matching the
+        // value rendered in the dialog above; fall back to the server record.
+        const latestBase = Storage.getBaseUrl(id) || p.api?.baseUrl || '';
         if (latestBase && baseUrlInput.value !== latestBase) {
           baseUrlInput.value = latestBase;
         }
         let baseUrlTimer = null;
-        let savedBaseUrl = p.api?.baseUrl || latestBase || '';
+        let savedBaseUrl = latestBase;
         baseUrlInput.addEventListener('input', () => {
           const val = baseUrlInput.value.trim();
           Storage.setBaseUrl(id, val);
@@ -982,9 +984,11 @@ export async function openCustomProviderDetail(id) {
           btn.textContent = `${label} (${((Date.now() - startedAt) / 1000).toFixed(1)}s)`;
         };
           try {
-            const qs = new URLSearchParams({ url: baseUrl, key: apiKey, format: fmt });
-            if (modelVal) qs.set('model', modelVal);
-            const res = await fetch(`/api/test?${qs.toString()}`);
+            const res = await fetch('/api/test', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ url: baseUrl, key: apiKey, format: fmt, ...(modelVal ? { model: modelVal } : {}) }),
+            });
             const result = await res.json();
             if (result.status && result.status >= 200 && result.status < 300) {
               notify.toast('Connection successful!', 'success');
@@ -1175,9 +1179,10 @@ function proxyDisplayUrl() {
       // panel always fell through to the "enter a model ID" fallback and never
       // showed a real model list, even when the provider had hundreds of models.
       const url = isCustomId(id)
-        ? `/api/custom-providers/${encodeURIComponent(id)}/fetch-models${apiKey ? `?key=${encodeURIComponent(apiKey)}` : ''}`
+        ? `/api/custom-providers/${encodeURIComponent(id)}/fetch-models`
         : '/api/refresh-models';
-      const opts = { method: isCustomId(id) ? 'GET' : 'POST', headers: { 'Content-Type': 'application/json' } };
+      const opts = { method: 'POST', headers: { 'Content-Type': 'application/json' } };
+      if (isCustomId(id) && apiKey) opts.headers['x-nexference-key'] = apiKey;
       if (!isCustomId(id)) opts.body = JSON.stringify({ providerId: id, key: apiKey });
       const r = await fetch(url, opts);
       const j = await r.json().catch(() => ({}));
@@ -1220,9 +1225,11 @@ async function verifyProxyUpstream(p, id, apiKey, model) {
     if (!chosen) chosen = String(Storage.getModel(id) || '').trim();
   }
   try {
-    const qs = new URLSearchParams({ url: baseUrl, key: apiKey, format: p?.api?.format || p?.format || 'openai' });
-    if (chosen) qs.set('model', chosen);
-      const res = await fetch(`/api/test?${qs.toString()}`);
+    const res = await fetch('/api/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: baseUrl, key: apiKey, format: p?.api?.format || p?.format || 'openai', ...(chosen ? { model: chosen } : {}) }),
+    });
       const j = await res.json().catch(() => ({}));
       if (j.status >= 200 && j.status < 300) return { ok: true };
       return { ok: false, reason: describeProbeFailure(j) };
@@ -1606,8 +1613,15 @@ async function editCustomProviderFlow(id) {
   const website = p.identity?.website || '';
   const websiteHost = (() => { try { return new URL(website).hostname; } catch { return website.replace(/^https?:\/\//, ''); } })();
 
-  // Logo editor state (only used for cst: custom providers).
-  let logoChoice = 'keep';       // keep | website | file | initials
+  // Logo editor state (only used for cst: custom providers). The persisted
+  // choice is one of exactly three options; fetch-from-URL is the default for
+  // records created before this setting was stored explicitly.
+  const logoObject = p.logo && typeof p.logo === 'object' ? p.logo : null;
+  const storedLogoMode = ['website', 'file', 'initials'].includes(logoObject?.mode)
+    ? logoObject.mode
+    : logoObject?.source === 'upload' ? 'file'
+      : ['generated', 'fallback'].includes(logoObject?.source) ? 'initials' : 'website';
+  let logoChoice = storedLogoMode;
   let logoDataUrl = null;        // staged data: URL for website/file choices
 
   const nameOf = () => (p.identity?.name || p.name || '?');
@@ -1624,23 +1638,23 @@ async function editCustomProviderFlow(id) {
     if (wrap) {
       if (busy) { wrap.innerHTML = '<span class="muted">Fetching favicon…</span>'; }
       else {
-        const url = logoDataUrl || (logoChoice === 'keep' ? curLogo : null);
+        const url = logoDataUrl || (logoChoice === 'website' || logoChoice === 'file' ? curLogo : null);
         if (url && url.startsWith('data:')) {
-          wrap.innerHTML = `<div class="cpw-logo-preview"><img src="${url}" alt="Logo preview" onerror="this.parentElement.innerHTML='${previewFallback(name).replace(/"/g, '&quot;')}'" /></div>`;
+          wrap.innerHTML = `<div class="cpw-logo-preview"><img src="${url}" alt="Logo preview" onerror="this.parentElement.innerHTML=${jsString(previewFallback(name))}" /></div>`;
         } else if (url) {
-          const fb = previewFallback(name).replace(/"/g, '&quot;');
-          wrap.innerHTML = `<div class="cpw-logo-preview"><img src="/api/ecosystem/logo?url=${encodeURIComponent(url)}" alt="Logo preview" loading="lazy" onerror="this.parentElement.innerHTML='${fb}'" /></div>`;
+          const fb = jsString(previewFallback(name));
+          wrap.innerHTML = `<div class="cpw-logo-preview"><img src="/api/ecosystem/logo?url=${encodeURIComponent(url)}" alt="Logo preview" loading="lazy" onerror="this.parentElement.innerHTML=${fb}" /></div>`;
         } else {
           wrap.innerHTML = previewFallback(name);
         }
       }
     }
     if (avatar) {
-      const url = logoDataUrl || (logoChoice === 'keep' ? curLogo : null);
+      const url = logoDataUrl || (logoChoice === 'website' || logoChoice === 'file' ? curLogo : null);
       if (url && url.startsWith('data:')) {
-        avatar.innerHTML = `<img src="${url}" alt="Logo" onerror="this.outerHTML='${avatarFallback(name).replace(/"/g, '&quot;')}'" />`;
+        avatar.innerHTML = `<img src="${url}" alt="Logo" onerror="this.outerHTML=${jsString(avatarFallback(name))}" />`;
       } else if (url) {
-        avatar.innerHTML = `<img src="/api/ecosystem/logo?url=${encodeURIComponent(url)}" alt="Logo" loading="lazy" onerror="this.outerHTML='${avatarFallback(name).replace(/"/g, '&quot;')}'" />`;
+        avatar.innerHTML = `<img src="/api/ecosystem/logo?url=${encodeURIComponent(url)}" alt="Logo" loading="lazy" onerror="this.outerHTML=${jsString(avatarFallback(name))}" />`;
       } else {
         avatar.innerHTML = avatarFallback(name);
       }
@@ -1694,7 +1708,7 @@ async function editCustomProviderFlow(id) {
         <div class="cp-edit-col">
           <h4 class="wizard-title">API</h4>
           <div class="form-row"><label class="lbl">Base URL</label>
-            <input class="inp" id="cpEditBaseUrl" value="${esc(p.api?.baseUrl || '')}" placeholder="https://api.example.com/v1/" /></div>
+            <input class="inp" id="cpEditBaseUrl" value="${esc(Storage.getBaseUrl(id) || p.api?.baseUrl || '')}" placeholder="https://api.example.com/v1/" /></div>
           <div class="form-row"><label class="lbl">Format</label>
             <div class="cpw-format-grid">${formats.map((f) =>
               `<label class="cpw-format-opt ${curFmt === f.value ? 'selected' : ''}">
@@ -1709,14 +1723,13 @@ async function editCustomProviderFlow(id) {
           <h4 class="wizard-title">Logo</h4>
           <div class="cpw-logo-row">
             <div class="cp-edit-logo-opts" id="cpEditLogoOpts">
-              <label class="cpw-format-opt selected"><input type="radio" name="cpEditLogo" value="keep" checked /><span class="cpw-format-label">Keep current</span><span class="cpw-format-desc">Leave logo unchanged</span></label>
-              <label class="cpw-format-opt"><input type="radio" name="cpEditLogo" value="website" /><span class="cpw-format-label">Fetch from URL</span><span class="cpw-format-desc">Scrape favicon</span></label>
-              <label class="cpw-format-opt"><input type="radio" name="cpEditLogo" value="file" /><span class="cpw-format-label">Upload file</span><span class="cpw-format-desc">SVG, PNG, ICO</span></label>
-              <label class="cpw-format-opt"><input type="radio" name="cpEditLogo" value="initials" /><span class="cpw-format-label">Use initials</span><span class="cpw-format-desc">Auto monogram</span></label>
+              <label class="cpw-format-opt ${logoChoice === 'website' ? 'selected' : ''}"><input type="radio" name="cpEditLogo" value="website" ${logoChoice === 'website' ? 'checked' : ''} /><span class="cpw-format-label">Fetch from URL</span><span class="cpw-format-desc">Scrape favicon</span></label>
+              <label class="cpw-format-opt ${logoChoice === 'file' ? 'selected' : ''}"><input type="radio" name="cpEditLogo" value="file" ${logoChoice === 'file' ? 'checked' : ''} /><span class="cpw-format-label">Upload file</span><span class="cpw-format-desc">SVG, PNG, ICO</span></label>
+              <label class="cpw-format-opt ${logoChoice === 'initials' ? 'selected' : ''}"><input type="radio" name="cpEditLogo" value="initials" ${logoChoice === 'initials' ? 'checked' : ''} /><span class="cpw-format-label">Use initials</span><span class="cpw-format-desc">Auto monogram</span></label>
             </div>
             <div class="cpw-logo-preview-wrap" id="cpEditLogoPreview"></div>
           </div>
-          <div id="cpEditLogoFileRow" style="display:none">
+          <div id="cpEditLogoFileRow" style="${logoChoice === 'file' ? '' : 'display:none'}">
             <label class="cp-edit-file" for="cpEditLogoFile">Choose an image… <span class="cp-edit-file-hint">SVG, PNG, ICO · max 500KB</span></label>
             <input id="cpEditLogoFile" type="file" accept=".svg,.png,.ico,.jpeg,.jpg,.gif,.webp,image/*" style="display:none" />
           </div>
@@ -1754,7 +1767,10 @@ async function editCustomProviderFlow(id) {
             } else if (logoChoice === 'initials') {
               logoDataUrl = null;
               renderLogo(avatar, previewWrap);
-            } else {
+            } else if (logoChoice === 'file') {
+              // Require a fresh upload for this option; never save a favicon
+              // data URL as if the user had uploaded a file.
+              logoDataUrl = null;
               renderLogo(avatar, previewWrap);
             }
           });
@@ -1786,16 +1802,27 @@ async function editCustomProviderFlow(id) {
             description: el.querySelector('#cpEditDesc')?.value || '',
             baseUrl, format: el.querySelector('input[name="cpEditFormat"]:checked')?.value || 'unknown',
           };
-          // Send an explicit logo only when the user changed it. "keep" omits the
-          // field so the server keeps the current logo (and still auto-resolves
-          // when only the URLs changed).
+          // The logo setting is explicit on every save so export/import can
+          // restore the exact three-option choice.
           if (isCustom) {
-            if (logoChoice === 'file' && logoDataUrl) {
-              payload.logo = { url: logoDataUrl, source: 'upload', status: 'resolved' };
-            } else if (logoChoice === 'website' && logoDataUrl) {
-              payload.logo = { url: logoDataUrl, source: 'website', status: 'resolved' };
-            } else if (logoChoice === 'initials') {
-              payload.logo = { url: null, source: 'generated', status: 'available' };
+            if (logoChoice === 'file') {
+              if (!logoDataUrl) {
+                notify.toast('Choose an image file for the uploaded logo option', 'warning');
+                saveBtn.disabled = false;
+                saveBtn.textContent = 'Save changes';
+                return;
+              }
+              payload.logo = { mode: 'file', url: logoDataUrl, source: 'upload', status: 'resolved' };
+            } else if (logoChoice === 'website') {
+              const url = logoDataUrl || curLogo;
+              payload.logo = {
+                mode: 'website',
+                url: url || null,
+                source: 'website',
+                status: url ? 'resolved' : 'none',
+              };
+            } else {
+              payload.logo = { mode: 'initials', url: null, source: 'generated', status: 'available' };
             }
           }
           const r = await cpService.updateCustomProvider(id, payload);
@@ -1803,8 +1830,10 @@ async function editCustomProviderFlow(id) {
             ctrl.close();
             // Update local reference so the detail modal sees new values if reopened
             if (r.provider) p = r.provider;
-            // Persist baseUrl to storage as well
+            // Keep storage aligned with the saved record, including an explicit
+            // clear so the detail dialog cannot resurrect a stale local URL.
             if (payload.baseUrl) Storage.setBaseUrl(id, payload.baseUrl);
+            else Storage.removeBaseUrl(id);
             if (id.startsWith('dyn:')) await refreshDynamicIndex();
             notify.toast('Updated', 'success');
             if (window.renderCloudProviders) window.renderCloudProviders();
