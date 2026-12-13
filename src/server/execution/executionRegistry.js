@@ -12,6 +12,9 @@ import { RUNTIMES } from '../local/runtimes.js';
 import { PROVIDERS, getProvider } from '../providers/registry.js';
 import { loadDynamicProviders } from '../providers/dynamic/dynamicProviderStore.js';
 import { listCustomProviders } from '../providers/custom/customProviderStore.js';
+import { existsSync, readFileSync } from 'fs';
+import { homedir } from 'os';
+import { join } from 'path';
 
 // API dialects we can genuinely execute against today.
 export const EXEC_FORMATS = ['openai', 'anthropic', 'gemini'];
@@ -33,6 +36,71 @@ export function getRuntimeExec(id) {
   return RUNTIME_EXEC[id] || null;
 }
 
+// LM Studio's Local Server port is not fixed: it honours a configured port when
+// free, otherwise binds the next free one, and `lms server start` reuses the
+// "last used" port, which can drift from the value in http-server-config.json.
+// Probing only 1234 leaves a healthy server looking offline — which is exactly
+// why clicking Start appeared to do nothing. Discover it instead: try the
+// configured port, the last known-good URL, and the usual Port range.
+const lastGoodBase = new Map();
+
+function lmStudioCandidates(defaultBase) {
+  const bases = [];
+  let host = '127.0.0.1';
+  let configuredPort = null;
+  const root = join(homedir(), '.lmstudio');
+  // Not an LM Studio machine: don't pay for a port sweep on every poll.
+  if (!existsSync(root)) return defaultBase ? [defaultBase] : [];
+  try {
+    const cfgPath = join(root, '.internal', 'http-server-config.json');
+    if (existsSync(cfgPath)) {
+      const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+      configuredPort = Number(cfg.port) || null;
+      const iface = typeof cfg.networkInterface === 'string' ? cfg.networkInterface : '';
+      if (iface && iface !== '0.0.0.0' && iface !== '::') host = iface;
+    }
+  } catch { /* fall back to defaults */ }
+
+  const push = (url) => { if (url && !bases.includes(url)) bases.push(url); };
+  // A URL that answered recently is the strongest hint, but it is only a
+  // preference: the probe still verifies it on every call.
+  push(lastGoodBase.get('lmstudio'));
+  if (configuredPort) push(`http://${host}:${configuredPort}/v1/`);
+  for (let port = 1234; port <= 1244; port++) push(`http://${host}:${port}/v1/`);
+  push(defaultBase);
+  return bases;
+}
+
+function baseUrlsFor(id, defaultBase) {
+  return id === 'lmstudio' ? lmStudioCandidates(defaultBase) : defaultBase ? [defaultBase] : [];
+}
+
+// Probe every candidate in parallel: closed loopback ports fail instantly, so a
+// wider list does not slow detection down.
+async function probeOpenAICompat(id, defaultBase) {
+  const candidates = baseUrlsFor(id, defaultBase);
+  const attempts = await Promise.allSettled(candidates.map(async (base) => {
+    const r = await fetch(base + 'models', { signal: AbortSignal.timeout(1500) });
+    if (!r.ok) return { base, ok: false };
+    const j = await r.json().catch(() => ({}));
+    return {
+      base,
+      ok: true,
+      models: Array.isArray(j.data) ? j.data.map((m) => m.id).filter(Boolean) : [],
+    };
+  }));
+  let answered = false;
+  for (const attempt of attempts) {
+    if (attempt.status !== 'fulfilled') continue;
+    if (attempt.value.ok) {
+      lastGoodBase.set(id, attempt.value.base);
+      return { reachable: true, running: true, models: attempt.value.models, baseUrl: attempt.value.base };
+    }
+    answered = true;
+  }
+  return { reachable: answered, running: false, models: [], baseUrl: defaultBase };
+}
+
 // Probe a local runtime for reachability + installed models (honest check).
 export async function probeRuntime(id) {
   const cfg = RUNTIME_EXEC[id];
@@ -44,10 +112,7 @@ export async function probeRuntime(id) {
       const j = await r.json();
       return { reachable: true, running: true, models: (j.models || []).map((m) => m.name) };
     }
-    const r = await fetch(cfg.baseUrl + 'models', { signal: AbortSignal.timeout(1500) });
-    if (!r.ok) return { reachable: true, running: false, models: [] };
-    const j = await r.json();
-    return { reachable: true, running: true, models: (j.data || []).map((m) => m.id) };
+    return await probeOpenAICompat(id, cfg.baseUrl);
   } catch {
     return { reachable: false, running: false, models: [] };
   }

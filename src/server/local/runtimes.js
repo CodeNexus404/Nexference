@@ -355,9 +355,13 @@ async function detectOpenAICompat(rt) {
     // only the models we actually discovered on the device (excludes embeddings).
     const allowed = new Set(diskList.map((m) => m.id));
     const models = (probe.models.length ? probe.models : diskList.map((m) => m.id)).filter((id) => allowed.has(id));
+    const liveBase = (probe.baseUrl || cfg?.baseUrl || '')
+      .replace(/\/+$/, '').replace(/\/v1$/, '').replace('://127.0.0.1', '://localhost');
     return {
       id: rt.id, name: rt.name, type: 'local', running: true, detected: true,
-      installed: true, models, modelCount: models.length, modelDetails, note: rt.note,
+      installed: true, models, modelCount: models.length, modelDetails,
+      endpoint: liveBase || null,
+      note: liveBase ? `OpenAI-compatible local server (${liveBase})` : rt.note,
     };
   }
   const models = diskList.map((m) => m.id);

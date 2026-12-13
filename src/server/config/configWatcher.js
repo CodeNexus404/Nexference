@@ -67,10 +67,25 @@ export function startWatcher() {
     pollTimer = setInterval(handleChange, 2000);
   }
   lastKnown = computeSummary();
-  process.on('SIGINT', stopWatcher);
+  process.on('SIGINT', handleSignal);
   // Node never emits SIGTERM on Windows, so only register it where it exists —
   // otherwise the handler is harmless dead weight that can never run.
-  if (process.platform !== 'win32') process.on('SIGTERM', stopWatcher);
+  if (process.platform !== 'win32') process.on('SIGTERM', handleSignal);
+}
+
+// Registering a SIGINT/SIGTERM listener suppresses Node's default "exit on
+// signal" behaviour. Cleaning up and then re-raising restores it, so the app
+// actually stops — otherwise `node --watch` waits forever on "Waiting for
+// graceful termination..." and keeps serving the previous code.
+function handleSignal(signal) {
+  stopWatcher();
+  process.removeListener('SIGINT', handleSignal);
+  process.removeListener('SIGTERM', handleSignal);
+  try {
+    process.kill(process.pid, signal);
+  } catch {
+    process.exit(0);
+  }
 }
 
 export function stopWatcher() {

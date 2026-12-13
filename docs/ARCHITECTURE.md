@@ -628,7 +628,7 @@ Server runtime catalogue code is in `src/server/local/runtimes.js`. It lists Oll
 | KoboldCpp | Catalogue entry only. | `planned: true`; no real adapter. |
 | Jan | Catalogue entry only. | `planned: true`; no real adapter. |
 
-`detectRuntimes()` probes Ollama and uses `RUNTIME_EXEC` for OpenAI-compatible detection. `probeRuntime()` checks `/api/tags` for Ollama or `/models` for OpenAI-compatible runtimes. `startRuntime()` accepts only fixed, allowlisted commands; arbitrary shell input is not accepted. No runtime stop operation is implemented.
+`detectRuntimes()` probes Ollama and uses `RUNTIME_EXEC` for OpenAI-compatible detection. `probeRuntime()` checks `/api/tags` for Ollama or `/models` for OpenAI-compatible runtimes. LM Studio's port is discovered rather than assumed: the configured port from `~/.lmstudio/.internal/http-server-config.json`, the last known-good URL, and the default/adjacent port range are probed, because `lms server start` can bind a port other than the one its config records. `startRuntime()` accepts only fixed, allowlisted commands; arbitrary shell input is not accepted. No runtime stop operation is implemented.
 
 LM Studio model discovery uses `lms ls --json` only when the local server is already running; otherwise it scans filesystem locations. Other runtimes do not have equivalent model discovery. `/api/runtimes/:id/models` currently returns Ollama models only.
 

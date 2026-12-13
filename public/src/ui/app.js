@@ -1938,6 +1938,39 @@ export async function cfgApply() { openWorkflow(); }
 
 let deviceTimer = null;
 let recPollTimer = null;
+let rtPollTimer = null;
+
+// Local runtime status can change outside the app (for example LM Studio's
+// Local Server started from its own window), so poll while the Local AI page is
+// visible and repaint only when the status actually changed. This keeps the
+// Start button and its "Starting…" counter alive during an in-app start.
+let _rtReload = null;
+let _rtSig = null;
+
+function isLocalAiActive() {
+  return document.body.dataset.page === 'localai' && !!document.querySelector('#rtList .rt-card');
+}
+
+function runtimeSignature(runtimes) {
+  return runtimes
+    .map((r) => [r.id, r.running ? 1 : 0, r.modelCount || 0, r.endpoint || ''].join(':'))
+    .join('|');
+}
+
+async function refreshRuntimeStatus() {
+  if (!isLocalAiActive() || !_rtReload) return;
+  // Don't wipe the card while a click-driven start is still being waited on.
+  if (document.querySelector('#rtList .rt-start:disabled')) return;
+  try {
+    const res = await fetch('/api/local-runtimes');
+    const { runtimes } = await res.json();
+    if (!Array.isArray(runtimes)) return;
+    if (runtimeSignature(runtimes) !== _rtSig) _rtReload();
+  } catch { /* try again on the next tick */ }
+}
+
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshRuntimeStatus(); });
+window.addEventListener('focus', () => refreshRuntimeStatus());
 
 // Live-refresh bridge: every saved benchmark run dispatches 'nx-benchmark'
 // (success or failure) so the Local AI results section repaints immediately
@@ -2151,6 +2184,8 @@ export async function renderLocalAI() {
     try {
       const res = await fetch('/api/local-runtimes');
       const { runtimes } = await res.json();
+      if (!Array.isArray(runtimes)) return;
+      _rtSig = runtimeSignature(runtimes);
       rtList.innerHTML = runtimes.map(rt => {
         const planned = !!rt.planned;
         const running = !!rt.running;
@@ -2590,9 +2625,14 @@ export async function renderLocalAI() {
 
   if (deviceTimer) clearInterval(deviceTimer);
   if (recPollTimer) { clearInterval(recPollTimer); recPollTimer = null; }
+  if (rtPollTimer) { clearInterval(rtPollTimer); rtPollTimer = null; }
   _benchReload = loadBenchmarksUI;
+  _rtReload = loadRuntimes;
   await loadDevice();
   await loadRuntimes();
+  // Live status poll: local servers can be started/stopped outside the app, so
+  // keep the cards honest without requiring a page reload.
+  if (!rtPollTimer) rtPollTimer = setInterval(refreshRuntimeStatus, 4000);
   await loadBenchmarksUI();
   await loadRecommendations();
   const benchClear = grid.querySelector('#benchClear');
